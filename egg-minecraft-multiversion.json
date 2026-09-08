@@ -374,6 +374,16 @@
             "field_type": "text"
         },
         {
+            "name": "Analizar malware al arrancar (Java 17+)",
+            "description": "1 activa MCAntiMalware antes de iniciar Minecraft; 0 lo desactiva. Solo funciona con Java 17 o superior; en Java 8, 11 y 16 se omite con un aviso. Revisa plugins/ y mods/ en modo aviso: NO bloquea el arranque ni borra archivos ante detecciones o errores. Informe: .mcantimalware/latest.log. Puede retrasar el inicio hasta 5 minutos por carpeta, mas la primera descarga. No garantiza detectar todo el malware.",
+            "env_variable": "ANTIMALWARE_SCAN",
+            "default_value": "0",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|boolean",
+            "field_type": "text"
+        },
+        {
             "name": "Aceptar el EULA de Minecraft",
             "description": "Acepta automáticamente el EULA de Minecraft (https://aka.ms/MinecraftEULA) escribiendo eula.txt, para que el servidor arranque sin que el cliente tenga que hacer nada. Si lo pones en 0, el servidor no arrancará hasta que el cliente lo acepte a mano.",
             "env_variable": "EULA",

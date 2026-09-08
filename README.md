@@ -446,3 +446,17 @@ Fuentes: [PaperMC Downloads API](https://docs.papermc.io/misc/downloads-api/) ·
 `installer-support.py` es parte del instalador de produccion, no un archivo de pruebas. `sync-egg.sh` lo incorpora dentro de `install.sh` y del JSON. Python se instala solo en el contenedor de instalacion; no se requiere subir el helper a los servidores de los clientes. `build-release.mjs` genera el egg de produccion con los digests publicados.
 
 El CI conserva las comprobaciones de sintaxis, ShellCheck, estructura del egg y sincronizacion del instalador. Los bancos de pruebas locales y los informes de auditoria se retiraron tras la validacion.
+
+## Analisis opcional de malware al arrancar
+
+En Startup, **Analizar malware al arrancar (Java 17+)** (`ANTIMALWARE_SCAN`): `0` desactivado por defecto, `1` activado. Requiere seleccionar una imagen con Java 17 o superior; Java 8, 11 y 16 muestran un aviso y omiten el analisis. No cambies la version de Java sin comprobar la compatibilidad de tu servidor.
+
+Se ejecuta antes del comando de Minecraft, tanto en modo auto como manual, despues de las actualizaciones y la instalacion de Geyser. Analiza recursivamente las carpetas reales `plugins/` y `mods/` presentes, con independencia de si fueron creadas por minecraftversions, minecraftmodpacks o minecraftmods. No analiza mundos ni garantiza cobertura de JAR externos a esas carpetas; la extraccion de archivos ZIP/RAR esta desactivada.
+
+Esta primera integracion es **solo de aviso**: detecciones, Java incompatible, errores o timeout no bloquean el arranque y nunca se borran ni se ponen archivos en cuarentena. El codigo de salida de MCAntiMalware no permite certificar un resultado limpio. Revisa la salida completa, incluidos errores, en consola y en `.mcantimalware/latest.log` (ultimo intento ejecutado, con fecha; si se omite un intento puede quedar el informe anterior). Una deteccion requiere revision antes de seguir utilizando el plugin o mod.
+
+Se descarga [MCAntiMalware 15.16](https://github.com/OpticFusion1/MCAntiMalware/releases/tag/15.16) por HTTPS y se verifica SHA-256 antes de cada ejecucion. El JAR se conserva en `.mcantimalware/` para evitar descargarlo de nuevo; se analiza desde una copia temporal verificada. El binario publicado consulta por HTTPS la base de firmas de MCAntiMalwareDatabase al iniciar y, si la descarga falla, intenta usar la base incluida. El SHA-256 fija el ejecutable, no las firmas remotas. La autoactualizacion del ejecutable esta desactivada: cambiar el motor requiere revisar una nueva release y actualizar version y hash en el entrypoint.
+
+Limites: 120 segundos para descargar, 300 segundos por carpeta (mas 5 para terminar forzosamente) y 256 MiB de heap Java, ademas de memoria nativa. Un modpack grande puede superar esos limites; el informe lo mostrara como fallo/incompleto cuando el proceso devuelva error. Algunos errores internos de upstream solo aparecen en su salida. El analisis no ejecuta los plugins ni sustituye la vigilancia del consumo del servidor.
+
+Para desplegar esta opcion hay que reconstruir las imagenes e importar el egg generado por esa build; importar solo el JSON con una imagen antigua no activa el analisis. No requiere reinstalar el servidor ni modificar los modulos Blueprint.

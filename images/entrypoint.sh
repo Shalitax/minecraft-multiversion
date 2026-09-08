@@ -21,7 +21,7 @@ fi
 # Bumped by hand when this file changes in a way worth telling apart in a
 # support ticket. MV_BUILD_* are baked in by the Dockerfile at build time, so
 # a cached image can be identified even when the tag has not changed.
-MULTIVERSION_VERSION="1.5.0"
+MULTIVERSION_VERSION="1.6.0"
 
 # ---------------------------------------------------------------------------
 # Output helpers
@@ -1790,6 +1790,105 @@ build_command_manual() {
 }
 
 # ---------------------------------------------------------------------------
+# Optional MCAntiMalware advisory scan (Java 17+).
+# Pinned upstream 15.16 returns zero even for some errors and detections.
+# Never interpret its exit status as a clean verdict or delete customer files.
+# ---------------------------------------------------------------------------
+
+run_antimalware() (
+    # Subshell keeps cleanup traps and working directory separate from startup.
+    is_true "${ANTIMALWARE_SCAN:-0}" || return 0
+    case "${JAVA_MAJOR}" in
+        ''|*[!0-9]*) log_warn "MCAntiMalware: no se pudo determinar Java; analisis omitido."; return 0 ;;
+    esac
+    if [ "${JAVA_MAJOR}" -lt 17 ]; then
+        log_warn "MCAntiMalware necesita Java 17 o superior. Java ${JAVA_MAJOR}: analisis omitido."
+        return 0
+    fi
+
+    local root="${PWD}" state="${PWD}/.mcantimalware" work folder rc
+    local version=15.16
+    local checksum=32a65d758d14328931f5c83a700858ee50499935731eb9be91906c67819710f9
+    local targets=()
+    for folder in plugins mods; do
+        if [ -L "${root}/${folder}" ]; then
+            log_warn "MCAntiMalware: se omite ${folder}/ porque es un enlace simbolico."
+        elif [ -d "${root}/${folder}" ]; then
+            targets+=("${root}/${folder}")
+        fi
+    done
+    if [ ${#targets[@]} -eq 0 ]; then
+        log_info "MCAntiMalware: no hay carpetas plugins/ o mods/ para analizar."
+        return 0
+    fi
+    if [ -L "${state}" ] || { [ -e "${state}" ] && [ ! -d "${state}" ]; }; then
+        log_warn "MCAntiMalware: .mcantimalware debe ser una carpeta real; analisis omitido."
+        return 0
+    fi
+    if ! mkdir -p -- "${state}"; then
+        log_warn "MCAntiMalware: no se puede preparar la carpeta de informes; analisis omitido."
+        return 0
+    fi
+    work=$(mktemp -d /tmp/mcantimalware.XXXXXXXX) || {
+        log_warn "MCAntiMalware: no se puede crear el directorio temporal; analisis omitido."
+        return 0
+    }
+    trap 'rm -rf -- "${work}"' EXIT
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+
+    # Copy before verifying: the executable we run is the checked private copy,
+    # never a mutable JAR directly from the customer's volume.
+    if [ -f "${state}/MCAntiMalware-${version}.jar" ] && [ ! -L "${state}/MCAntiMalware-${version}.jar" ]; then
+        cp -- "${state}/MCAntiMalware-${version}.jar" "${work}/scanner.jar" 2>/dev/null || :
+    fi
+    if ! echo "${checksum}  ${work}/scanner.jar" | sha256sum -c - >/dev/null 2>&1; then
+        log_info "MCAntiMalware: descargando version ${version}..."
+        if ! curl --silent --show-error --fail --location --proto '=https' --proto-redir '=https' \
+            --connect-timeout 10 --max-time 120 \
+            "https://github.com/OpticFusion1/MCAntiMalware/releases/download/${version}/MCAntiMalware.jar" \
+            -o "${work}/scanner.jar" \
+            || ! echo "${checksum}  ${work}/scanner.jar" | sha256sum -c - >/dev/null 2>&1; then
+            log_warn "MCAntiMalware: descarga o SHA-256 incorrectos; analisis NO realizado. El servidor continuara."
+            return 0
+        fi
+        # Rename replaces a destination symlink instead of following it.
+        if cp -- "${work}/scanner.jar" "${work}/cache.jar"; then
+            mv -fT -- "${work}/cache.jar" "${state}/MCAntiMalware-${version}.jar" 2>/dev/null || :
+        fi
+    fi
+    cd "${work}" || return 0
+    mkdir runtime-tmp || return 0
+    printf '%s\n' "MCAntiMalware ${version} | $(date -u '+%Y-%m-%dT%H:%M:%SZ') | Java ${JAVA_MAJOR}" \
+        "Modo aviso. Este informe no certifica ausencia de malware. No se borran archivos." > report.log
+    for folder in "${targets[@]}"; do
+        log_info "MCAntiMalware: analizando ${folder##*/}/ (maximo 300 segundos)..."
+        printf '\n--- %s ---\n' "${folder}" >> report.log
+        # Separate workspace prevents server-owned configuration/whitelists from
+        # configuring the scanner. Disable archive extraction and self-updates.
+        # Xmx bounds Java heap; the process still needs additional native memory.
+        timeout --kill-after=5s 300s env -u JAVA_TOOL_OPTIONS -u JDK_JAVA_OPTIONS -u _JAVA_OPTIONS \
+            java -Xms32M -Xmx256M -Djava.awt.headless=true \
+            -Dsun.net.client.defaultConnectTimeout=10000 -Dsun.net.client.defaultReadTimeout=20000 \
+            "-Djava.io.tmpdir=${work}/runtime-tmp" \
+            -jar "${work}/scanner.jar" --singleScan true --scanDirectory "${folder}" \
+            --scanZippedFiles false --disableAutoUpdate true --scanDrives false \
+            --notify console --language en >> report.log 2>&1
+        rc=$?
+        if [ "${rc}" -ne 0 ]; then
+            printf '%s\n' "AVISO: analisis incompleto o fallido (codigo ${rc}); no es un resultado limpio." >> report.log
+        fi
+    done
+    cat report.log
+    if ! mv -fT -- report.log "${state}/latest.log"; then
+        log_warn "MCAntiMalware: no se pudo guardar el informe. Revisa la consola."
+    fi
+    log_warn "MCAntiMalware: revisa las detecciones y errores en .mcantimalware/latest.log."
+    log_warn "Modo aviso: el servidor continuara incluso si hay detecciones o errores; no se certifica que este limpio."
+    return 0
+)
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
@@ -1817,6 +1916,14 @@ print_diagnostics
 if ! validate; then
     log_error "Las comprobaciones previas fallaron. No se puede arrancar el servidor."
     exit 1
+fi
+
+# Keep the scan report visible: the final summary must not clear its output.
+if is_true "${ANTIMALWARE_SCAN:-0}"; then
+    console_clear
+    flush_log
+    MV_BUFFERING=0
+    run_antimalware || exit $?
 fi
 
 STARTUP_MODE=$(echo "${STARTUP_MODE:-auto}" | tr '[:upper:]' '[:lower:]')
