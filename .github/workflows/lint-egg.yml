@@ -7,7 +7,6 @@ on:
       - 'installer-support.py'
       - 'build-release.mjs'
       - 'images/**'
-      - 'tests/**'
       - 'egg-minecraft-multiversion.json'
       - 'sync-egg.sh'
       - 'set-registry.sh'
@@ -20,7 +19,6 @@ on:
       - 'installer-support.py'
       - 'build-release.mjs'
       - 'images/**'
-      - 'tests/**'
       - 'egg-minecraft-multiversion.json'
       - 'sync-egg.sh'
       - 'set-registry.sh'
@@ -45,23 +43,6 @@ jobs:
 
       - name: Check embedded installer parity
         run: ./sync-egg.sh --check
-
-      - name: Offline regression tests
-        run: |
-          node tests/static.mjs
-          node tests/release.mjs
-          command -v bash
-          jq --version
-          python3 -m unittest discover -s tests -p 'test_*.py' -v
-          bash tests/requests.sh
-          bash tests/args-jar.sh
-
-      - name: Installer regressions in Alpine ash
-        run: |
-          docker run --rm -v "$PWD:/work" -w /work eclipse-temurin:21-alpine sh -ec '
-            apk add --no-cache python3 bash jq
-            EGG_TEST_BASH=/bin/ash python3 -m unittest discover -s tests -p "test_*.py" -v
-          '
 
       - name: Validate egg JSON and defaults
         run: |

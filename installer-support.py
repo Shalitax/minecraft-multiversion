@@ -9,6 +9,7 @@ from pathlib import Path
 import shutil
 import stat
 import sys
+import tempfile
 from urllib.parse import urlsplit
 import zipfile
 
@@ -39,6 +40,36 @@ def remove(path):
         path.unlink()
     elif path.exists():
         shutil.rmtree(path)
+
+
+def materialize_file_links(root):
+    # Installers may create unix_args.txt as an alias into libraries. Convert
+    # internal file aliases to real files before moving staging to the live root.
+    # Validate the entire list first; never follow directory links or read outside.
+    boundary = root.resolve(strict=True)
+    links = []
+    for base, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs + files:
+            path = Path(base) / name
+            if not path.is_symlink():
+                continue
+            try:
+                target = path.resolve(strict=True)
+                target.relative_to(boundary)
+            except (OSError, RuntimeError, ValueError) as error:
+                raise ValueError('Enlace roto, circular o fuera de staging: ' + str(path)) from error
+            if not target.is_file():
+                raise ValueError('Solo se permiten enlaces internos a archivos: ' + str(path))
+            links.append((path, target))
+    for path, target in links:
+        fd, temporary = tempfile.mkstemp(prefix='.multiversion-link-', dir=path.parent)
+        os.close(fd)
+        try:
+            shutil.copy2(target, temporary)
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
 
 def tree_safe(root):
@@ -154,6 +185,7 @@ def commit(root):
     stage = tx / 'staged'
     if inventory(root) != state.get('baseline'):
         raise ValueError('Los archivos activos cambiaron durante la instalacion; se conserva su estado actual. Reintenta sin operaciones simultaneas.')
+    materialize_file_links(stage)
     tree_safe(stage)
     # Flush prepared data before the durable journal can declare it committed.
     for base, dirs, files in os.walk(stage, topdown=False):
@@ -272,6 +304,7 @@ def extract(root, archive, location):
 
 
 def runtime(root, jar):
+    materialize_file_links(root)
     tree_safe(root)
     candidates = [safe_path(root, jar), root / 'fabric-server-launch.jar', root / 'quilt-server-launch.jar']
     candidates += [p for p in root.glob('forge-*.jar') if '-installer' not in p.name]

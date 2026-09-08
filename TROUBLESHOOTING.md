@@ -510,3 +510,7 @@ Si el diario es inv?lido, faltan permisos o existe `.multiversion-install-cleanu
 Una falta de espacio durante staging conserva los archivos activos. En modo conservar hace falta espacio para una copia de los datos adem?s del runtime nuevo. Un mensaje de archivos activos modificados indica una operaci?n simult?nea: cerrar las operaciones de m?dulos/SFTP y reintentar.
 
 ?No se pudo reproducir la build guardada? ya no activa un instalador alternativo. Reintentar cuando mcjars est? disponible o cambiar coherentemente la build/software desde el m?dulo. No vaciar la build solo para ocultar el error si se necesita reproducir exactamente la instalaci?n anterior.
+
+## Enlace rechazado en unix_args.txt al instalar un modpack
+
+La validacion inicial rechazaba todos los enlaces simbolicos. Algunos instaladores generan unix_args.txt como enlace a un archivo de libraries. El instalador ahora convierte los enlaces a archivos existentes dentro de staging en archivos reales antes de validar y publicar. Sigue rechazando enlaces externos, rotos, circulares y enlaces a directorios. No es una opcion de testing. Actualizar el egg importado y repetir la instalacion del modpack desde su modulo si aparecio este error. Esta correccion solo cambia el instalador embebido y no requiere reconstruir la imagen de arranque.

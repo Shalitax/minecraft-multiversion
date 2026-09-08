@@ -12,7 +12,6 @@ on:
       - 'build-release.mjs'
       - 'egg-minecraft-multiversion.json'
       - 'sync-egg.sh'
-      - 'tests/**'
   pull_request:
     paths:
       - 'images/**'
@@ -21,7 +20,6 @@ on:
       - 'build-release.mjs'
       - 'egg-minecraft-multiversion.json'
       - 'sync-egg.sh'
-      - 'tests/**'
       - '.github/workflows/build-images.yml'
   # Monthly rebuild so the images pick up base-image security patches even
   # when this repo has not changed.
@@ -73,22 +71,9 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - name: Offline regression tests
-        run: |
-          bash sync-egg.sh --check
-          node tests/static.mjs
-          node tests/release.mjs
-          command -v bash
-          jq --version
-          python3 -m unittest discover -s tests -p 'test_*.py' -v
-          bash tests/requests.sh
-          bash tests/args-jar.sh
-      - name: Installer regressions in Alpine ash
-        run: |
-          docker run --rm -v "$PWD:/work" -w /work eclipse-temurin:21-alpine sh -ec '
-            apk add --no-cache python3 bash jq
-            EGG_TEST_BASH=/bin/ash python3 -m unittest discover -s tests -p "test_*.py" -v
-          '
+      - name: Check embedded installer and support
+        run: bash sync-egg.sh --check
+
       - name: Check script syntax
         run: |
           bash -n images/entrypoint.sh

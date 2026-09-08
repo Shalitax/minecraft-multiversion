@@ -35,6 +35,7 @@ from pathlib import Path
 import shutil
 import stat
 import sys
+import tempfile
 from urllib.parse import urlsplit
 import zipfile
 
@@ -65,6 +66,36 @@ def remove(path):
         path.unlink()
     elif path.exists():
         shutil.rmtree(path)
+
+
+def materialize_file_links(root):
+    # Installers may create unix_args.txt as an alias into libraries. Convert
+    # internal file aliases to real files before moving staging to the live root.
+    # Validate the entire list first; never follow directory links or read outside.
+    boundary = root.resolve(strict=True)
+    links = []
+    for base, dirs, files in os.walk(root, followlinks=False):
+        for name in dirs + files:
+            path = Path(base) / name
+            if not path.is_symlink():
+                continue
+            try:
+                target = path.resolve(strict=True)
+                target.relative_to(boundary)
+            except (OSError, RuntimeError, ValueError) as error:
+                raise ValueError('Enlace roto, circular o fuera de staging: ' + str(path)) from error
+            if not target.is_file():
+                raise ValueError('Solo se permiten enlaces internos a archivos: ' + str(path))
+            links.append((path, target))
+    for path, target in links:
+        fd, temporary = tempfile.mkstemp(prefix='.multiversion-link-', dir=path.parent)
+        os.close(fd)
+        try:
+            shutil.copy2(target, temporary)
+            os.replace(temporary, path)
+        finally:
+            if os.path.exists(temporary):
+                os.unlink(temporary)
 
 
 def tree_safe(root):
@@ -180,6 +211,7 @@ def commit(root):
     stage = tx / 'staged'
     if inventory(root) != state.get('baseline'):
         raise ValueError('Los archivos activos cambiaron durante la instalacion; se conserva su estado actual. Reintenta sin operaciones simultaneas.')
+    materialize_file_links(stage)
     tree_safe(stage)
     # Flush prepared data before the durable journal can declare it committed.
     for base, dirs, files in os.walk(stage, topdown=False):
@@ -298,6 +330,7 @@ def extract(root, archive, location):
 
 
 def runtime(root, jar):
+    materialize_file_links(root)
     tree_safe(root)
     candidates = [safe_path(root, jar), root / 'fabric-server-launch.jar', root / 'quilt-server-launch.jar']
     candidates += [p for p in root.glob('forge-*.jar') if '-installer' not in p.name]
@@ -367,7 +400,9 @@ trap 'exit 143' TERM
 python3 "${MV_SUPPORT}" recover "${MV_SERVER_ROOT}"
 
 finish_install() {
-    python3 "${MV_SUPPORT}" runtime "${INSTALL_ROOT}" "${JARFILE}"
+    if [ "${SOFTWARE}" != "none" ] || [ "${MODPACK_REQUEST}" = "1" ]; then
+        python3 "${MV_SUPPORT}" runtime "${INSTALL_ROOT}" "${JARFILE}"
+    fi
     cd "${MV_SERVER_ROOT}"
     python3 "${MV_SUPPORT}" commit "${MV_SERVER_ROOT}"
     echo "Instalacion confirmada; archivos y marcadores publicados."
@@ -480,10 +515,6 @@ if [ -n "${MODPACK_REQUEST_B64}" ]; then
     fi
 fi
 
-if [ "${MODPACK_ALREADY_CONSUMED}" = "1" ] && [ "${SOFTWARE}" = "none" ]; then
-    echo "No hay una nueva solicitud de instalacion; se conservan los archivos actuales."
-    exit 0
-fi
 
 # ---------------------------------------------------------------------------
 # Optional wipe
@@ -493,8 +524,11 @@ fi
 # ever has an effect on a reinstall.
 # ---------------------------------------------------------------------------
 if [ "${SOFTWARE}" = "none" ] && [ "${MODPACK_REQUEST}" = "0" ]; then
-    echo "Sin solicitud nueva: no se modifican los archivos del servidor."
-    exit 0
+    case "$(echo "${WIPE_ON_INSTALL:-1}" | tr '[:upper:]' '[:lower:]')" in
+        0|false|no|desactivado)
+            echo "Sin solicitud nueva y borrado desactivado: se conservan los archivos."
+            exit 0 ;;
+    esac
 fi
 case "${JARFILE}" in
     ''|.jar|*[!A-Za-z0-9._-]*|-*) echo "ERROR: nombre de JAR no valido." >&2; exit 1 ;;
@@ -768,7 +802,8 @@ if [ "${SOFTWARE}" = "none" ]; then
         exit 0
     fi
 
-    echo "El software esta configurado como 'none'. No se descargara nada."
+    finish_install
+    echo "Borrado completado. El software esta configurado como none; no se descargara nada."
     echo "Usa tu modulo instalador para colocar los archivos del servidor."
     exit 0
 fi

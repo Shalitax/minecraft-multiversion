@@ -1,7 +1,5 @@
 # Minecraft Multiversion — Egg para Pterodactyl
 
-> Correcciones P1 (entrypoint 1.5.0): ver [CAMBIOS-P1.md](CAMBIOS-P1.md) para validaciones, espacio de staging y l?mites que siguen dependiendo del panel.
-
 Un solo egg para todo Minecraft Java. El entrypoint del contenedor detecta al arrancar qué software hay instalado y arma el comando de inicio correcto.
 
 Como la detección lee **lo que hay en disco**, tu módulo instalador puede cambiar el software cuando quiera sin que haya que tocar el egg ni reasignarlo.
@@ -249,8 +247,6 @@ El orden importa y es deliberado:
 Las rutas y los archivos de cada paso se comprueban antes de usarlos: vienen de un servicio
 externo. Se validan todos los pasos antes de descargar, se rechazan tipos desconocidos y se extraen los ZIP sin rutas absolutas, enlaces ni recorridos `..`. Todo se prepara en staging.
 
-Está cubierto por `tests/mcjars.sh`, que ejecuta las funciones reales contra la API de verdad e
-instala NanoLimbo de principio a fin.
 
 ### Integración con Hex Minecraft Modpacks
 
@@ -325,7 +321,7 @@ Con `WIPE_ON_INSTALL=1` (default) se prepara un servidor limpio y los datos ante
 
 Staging vive en `/mnt/server/.multiversion-install`, en el mismo filesystem. Necesita espacio para la copia y las descargas; no utiliza hardlinks. Si falla la preparaci?n se conserva el ?rbol activo. Durante la promoci?n, un diario permite recuperar los renombrados interrumpidos. Al volver a ejecutar Reinstalar se recupera primero y despu?s se procesa la solicitud. El entrypoint bloquea el arranque mientras exista esa operaci?n pendiente. No borres el directorio manualmente: puede contener la ?nica copia anterior.
 
-`SERVER_SOFTWARE=none` sin una solicitud nueva es una operaci?n sin cambios, incluso con wipe activado. Los marcadores se publican junto a los archivos confirmados. Tras una instalaci?n exitosa se elimina la copia temporal anterior: esto no sustituye los backups de Pterodactyl ni permite volver atr?s despu?s de empezar a jugar.
+Con `SERVER_SOFTWARE=none` y sin solicitud nueva, `WIPE_ON_INSTALL=1` elimina los datos anteriores y deja el servidor sin runtime; se instala de nuevo desde el modulo. Con `WIPE_ON_INSTALL=0` no modifica archivos. Un nonce de modpack consumido se conserva como marcador interno para evitar repetir una solicitud antigua. Tras el exito se elimina la copia temporal anterior; no sustituye los backups externos.
 
 Este flujo cubre el instalador del egg. Las instalaciones directas por la API de Wings que ejecuta Minecraft Versions mantienen su implementaci?n actual.
 
@@ -444,3 +440,9 @@ Este egg usa `fill.papermc.io/v3`, que **documenta como obligatorio** un header 
 **`latest` prefiere versiones publicadas, no snapshots.** La versión más reciente que devuelve la API de Velocity es una rama `-SNAPSHOT` en desarrollo (hoy `4.1.0-SNAPSHOT` en vez de `4.0.0`), y filtrar por canal no sirve porque los snapshots también publican sus builds como `STABLE`. Ambos scripts descartan `-SNAPSHOT`, `-rc` y `-pre` al resolver `latest`, con fallback a la primera entrada si todas lo fueran. Si quieres un snapshot, fija la versión exacta en `SERVER_VERSION` o `UPDATE_MC_VERSION`.
 
 Fuentes: [PaperMC Downloads API](https://docs.papermc.io/misc/downloads-api/) · [Nota de deprecación de v2](https://github.com/PaperMC/PaperDocs/issues/47)
+
+## Archivos necesarios para produccion
+
+`installer-support.py` es parte del instalador de produccion, no un archivo de pruebas. `sync-egg.sh` lo incorpora dentro de `install.sh` y del JSON. Python se instala solo en el contenedor de instalacion; no se requiere subir el helper a los servidores de los clientes. `build-release.mjs` genera el egg de produccion con los digests publicados.
+
+El CI conserva las comprobaciones de sintaxis, ShellCheck, estructura del egg y sincronizacion del instalador. Los bancos de pruebas locales y los informes de auditoria se retiraron tras la validacion.
