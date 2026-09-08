@@ -12,10 +12,16 @@
 
 cd /home/container || exit 1
 
+# A interrupted promotion must never launch a mixture of old and new files.
+if [ -e .multiversion-install ] || [ -L .multiversion-install ]; then
+    echo "ERROR: hay una instalacion pendiente de recuperacion. Reinstala desde el panel para recuperar antes de arrancar." >&2
+    exit 1
+fi
+
 # Bumped by hand when this file changes in a way worth telling apart in a
 # support ticket. MV_BUILD_* are baked in by the Dockerfile at build time, so
 # a cached image can be identified even when the tag has not changed.
-MULTIVERSION_VERSION="1.4.0"
+MULTIVERSION_VERSION="1.5.0"
 
 # ---------------------------------------------------------------------------
 # Output helpers

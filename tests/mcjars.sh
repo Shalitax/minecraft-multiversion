@@ -31,7 +31,7 @@ fi
 if ! jq --version >/dev/null 2>&1; then
     echo ""
     echo "Hace falta jq para este banco. Pasa uno con --jq /ruta/a/jq."
-    exit 0
+    exit 77
 fi
 
 INICIO=$(grep -n '^# --- mcjars ---' "${INSTALL_SH}" | head -1 | cut -d: -f1)
@@ -42,6 +42,7 @@ if [ -z "${INICIO}" ] || [ -z "${FIN}" ]; then
     exit 2
 fi
 
+MV_SUPPORT="$(dirname "${INSTALL_SH}")/installer-support.py"
 TRABAJO=$(mktemp -d)
 trap 'rm -rf "${TRABAJO}"' EXIT
 

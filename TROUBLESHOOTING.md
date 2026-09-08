@@ -500,3 +500,13 @@ Pedir siempre, en este orden:
 Con eso se reproduce casi cualquier caso. El comando de arranque es
 especialmente útil: dice exactamente qué flags se aplicaron y desde qué archivo
 se lanzó el servidor.
+
+## Instalaci?n pendiente de recuperaci?n (1.5.0)
+
+Si aparece ?hay una instalacion pendiente de recuperacion?, mantener el servidor detenido y ejecutar Reinstalar con el egg 1.5.0. El instalador recupera primero el diario anterior y despu?s procesa la solicitud. No borrar ni mover manualmente `.multiversion-install`: puede contener los archivos anteriores necesarios para recuperarse.
+
+Si el diario es inv?lido, faltan permisos o existe `.multiversion-install-cleanup`, escalar a soporte y conservar una copia del volumen antes de intervenir. No forzar el arranque de un ?rbol incompleto. Tras una instalaci?n confirmada, la carpeta cleanup solo corresponde a la limpieza final; requiere inspecci?n antes de retirarla.
+
+Una falta de espacio durante staging conserva los archivos activos. En modo conservar hace falta espacio para una copia de los datos adem?s del runtime nuevo. Un mensaje de archivos activos modificados indica una operaci?n simult?nea: cerrar las operaciones de m?dulos/SFTP y reintentar.
+
+?No se pudo reproducir la build guardada? ya no activa un instalador alternativo. Reintentar cuando mcjars est? disponible o cambiar coherentemente la build/software desde el m?dulo. No vaciar la build solo para ocultar el error si se necesita reproducir exactamente la instalaci?n anterior.

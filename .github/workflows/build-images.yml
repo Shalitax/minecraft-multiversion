@@ -7,9 +7,22 @@ on:
     paths:
       - 'images/**'
       - '.github/workflows/build-images.yml'
+      - 'install.sh'
+      - 'installer-support.py'
+      - 'build-release.mjs'
+      - 'egg-minecraft-multiversion.json'
+      - 'sync-egg.sh'
+      - 'tests/**'
   pull_request:
     paths:
       - 'images/**'
+      - 'install.sh'
+      - 'installer-support.py'
+      - 'build-release.mjs'
+      - 'egg-minecraft-multiversion.json'
+      - 'sync-egg.sh'
+      - 'tests/**'
+      - '.github/workflows/build-images.yml'
   # Monthly rebuild so the images pick up base-image security patches even
   # when this repo has not changed.
   schedule:
@@ -52,14 +65,30 @@ jobs:
         id: stamp
         run: |
           echo "date=$(date -u +%Y%m%d)" >> "$GITHUB_OUTPUT"
-          echo "version=$(date -u +%Y%m%d)-$(echo '${{ github.sha }}' | cut -c1-7)" >> "$GITHUB_OUTPUT"
-          echo "built=$(date -u +'%Y-%m-%d %H:%M UTC')" >> "$GITHUB_OUTPUT"
+          echo "version=$(date -u +%Y%m%d)-$(echo '${{ github.sha }}' | cut -c1-7)-${{ github.run_id }}-${{ github.run_attempt }}" >> "$GITHUB_OUTPUT"
+          echo "built=$(date -u +'%Y-%m-%dT%H:%M:%SZ')" >> "$GITHUB_OUTPUT"
 
   # Fail fast on a shell error before spending ~20 minutes of build time.
   lint:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - name: Offline regression tests
+        run: |
+          bash sync-egg.sh --check
+          node tests/static.mjs
+          node tests/release.mjs
+          command -v bash
+          jq --version
+          python3 -m unittest discover -s tests -p 'test_*.py' -v
+          bash tests/requests.sh
+          bash tests/args-jar.sh
+      - name: Installer regressions in Alpine ash
+        run: |
+          docker run --rm -v "$PWD:/work" -w /work eclipse-temurin:21-alpine sh -ec '
+            apk add --no-cache python3 bash jq
+            EGG_TEST_BASH=/bin/ash python3 -m unittest discover -s tests -p "test_*.py" -v
+          '
       - name: Check script syntax
         run: |
           bash -n images/entrypoint.sh
@@ -181,8 +210,9 @@ jobs:
       # Lets workflow_dispatch build a subset without editing the matrix.
       - name: Decide whether to build this tag
         id: filter
+        env:
+          REQUESTED: ${{ github.event.inputs.tags }}
         run: |
-          REQUESTED="${{ github.event.inputs.tags }}"
           if [ -z "${REQUESTED}" ]; then
             echo "build=true" >> "$GITHUB_OUTPUT"
           elif echo " ${REQUESTED} " | grep -q " ${{ matrix.tag }} "; then
@@ -258,26 +288,13 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build immutable production egg
-        run: |
-          mkdir -p dist
-          node - <<'NODE'
-          const fs = require('fs');
-          const egg = JSON.parse(fs.readFileSync('egg-minecraft-multiversion.json', 'utf8'));
-          const version = '${{ needs.prepare.outputs.version }}';
-          for (const [label, image] of Object.entries(egg.docker_images)) {
-            egg.docker_images[label] = image.replace(/:(java_[^:]+)$/, `:$1-${version}`);
-          }
-          egg.exported_at = new Date().toISOString();
-          fs.writeFileSync('dist/egg-minecraft-multiversion.json', JSON.stringify(egg, null, 4) + '\n');
-          NODE
-
       - name: Record immutable image digests
         env:
           IMAGE: ${{ needs.prepare.outputs.image }}
           VERSION: ${{ needs.prepare.outputs.version }}
           BUILT_AT: ${{ needs.prepare.outputs.built }}
         run: |
+          mkdir -p dist
           jq -n \
             --arg version "$VERSION" \
             --arg built_at "$BUILT_AT" \
@@ -297,6 +314,9 @@ jobs:
               dist/images-manifest.json > dist/images-manifest.next.json
             mv dist/images-manifest.next.json dist/images-manifest.json
           done
+
+      - name: Build immutable production egg
+        run: node build-release.mjs
 
       - name: Upload immutable production egg
         uses: actions/upload-artifact@v4
@@ -319,18 +339,6 @@ jobs:
             echo
             echo 'Egg `docker_images` block:'
             echo '```json'
-            echo '{'
-            # Newest first: Pterodactyl preselects the first image in this list
-            # when a server is created, and the egg defaults install the newest
-            # Minecraft, which needs the newest Java.
-            for t in 25 21 17 17j9 16 11 8 8j9; do
-              case "$t" in
-                *j9) label="Java ${t%j9} (OpenJ9)" ;;
-                *)   label="Java $t" ;;
-              esac
-              comma=","; [ "$t" = "8j9" ] && comma=""
-              echo "    \"$label\": \"${{ needs.prepare.outputs.image }}:java_$t-${{ needs.prepare.outputs.version }}\"$comma"
-            done
-            echo '}'
+            jq '.docker_images' dist/egg-minecraft-multiversion.json
             echo '```'
           } >> "$GITHUB_STEP_SUMMARY"

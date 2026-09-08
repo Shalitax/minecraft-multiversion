@@ -24,6 +24,10 @@ assert.match(imageWorkflow, /Build immutable production egg/);
 assert.match(imageWorkflow, /summary:[\s\S]*docker\/setup-buildx-action@v3[\s\S]*Record immutable image digests/);
 assert.match(imageWorkflow, /dist\/images-manifest\.json/);
 assert.match(imageWorkflow, /digest: \$digest/);
-assert.match(imageWorkflow, /java_\$t-\$\{\{ needs\.prepare\.outputs\.version \}\}/);
+assert.match(imageWorkflow, /github\.run_id/);
+assert.match(imageWorkflow, /github\.run_attempt/);
+assert.match(imageWorkflow, /run: node build-release\.mjs/);
+const support = readFileSync(resolve(root, 'installer-support.py'), 'utf8').replace(/\r\n/g, '\n');
+assert.ok(install.includes(support), 'El soporte Python debe estar embebido sin cambios.');
 
 console.log('OK: egg embebido, marcador jq, ocho imágenes y release inmutable verificados.');

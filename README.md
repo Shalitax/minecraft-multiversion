@@ -1,5 +1,7 @@
 # Minecraft Multiversion — Egg para Pterodactyl
 
+> Correcciones P1 (entrypoint 1.5.0): ver [CAMBIOS-P1.md](CAMBIOS-P1.md) para validaciones, espacio de staging y l?mites que siguen dependiendo del panel.
+
 Un solo egg para todo Minecraft Java. El entrypoint del contenedor detecta al arrancar qué software hay instalado y arma el comando de inicio correcto.
 
 Como la detección lee **lo que hay en disco**, tu módulo instalador puede cambiar el software cuando quiera sin que haya que tocar el egg ni reasignarlo.
@@ -41,7 +43,7 @@ No hay que configurar nada: el workflow deriva el namespace de `github.repositor
 Se dispara con push a `main` (solo si cambió `images/**`), a mano desde la pestaña Actions, y una vez al mes para recoger parches de las imágenes base. Los PRs construyen para verificar pero no publican. Con `workflow_dispatch` puedes pasar `21 17` para construir solo esos tags.
 
 El job `summary` genera un artefacto de producción con dos archivos: un egg que apunta a tags
-inmutables (`java_21-AAAAMMDD-commit`) y `images-manifest.json`, donde quedan registrados el tag,
+fijadas por digest (`java_21-AAAAMMDD-commit-run-intento@sha256:?`) y `images-manifest.json`, donde quedan registrados el tag,
 el digest de GHCR y la referencia fijada de cada una de las ocho imágenes. También imprime el
 bloque `docker_images` exacto que publicó esa ejecución.
 
@@ -242,12 +244,10 @@ El orden importa y es deliberado:
 
 - Una **solicitud de modpack en curso** gana a la build guardada: es más reciente.
 - La **build guardada** gana a los instaladores propios: describe una instalación exacta.
-- Si mcjars no responde, o si la build es de otro software distinto al que se pide —porque un
-   administrador lo cambió a mano—, se cae al **instalador propio**. Esos
-   diecisiete no dependen de un tercero, y son la red cuando mcjars falla.
+- Si una build guardada no se puede resolver, no coincide con el software o falla su receta, la reinstalaci?n se detiene conservando el servidor anterior. No se cambia silenciosamente a otra build. Sin build guardada se utilizan los instaladores propios disponibles.
 
 Las rutas y los archivos de cada paso se comprueban antes de usarlos: vienen de un servicio
-externo, y ninguno puede salir de `/mnt/server`.
+externo. Se validan todos los pasos antes de descargar, se rechazan tipos desconocidos y se extraen los ZIP sin rutas absolutas, enlaces ni recorridos `..`. Todo se prepara en staging.
 
 Está cubierto por `tests/mcjars.sh`, que ejecuta las funciones reales contra la API de verdad e
 instala NanoLimbo de principio a fin.
@@ -307,7 +307,7 @@ Cada arranque imprime la versión del egg y la fecha de build de la imagen:
 
 Hace falta porque **Wings cachea las imágenes**: un servidor puede estar corriendo código de hace semanas aunque hayas publicado una versión nueva. Sin este dato, un ticket es indiagnosticable.
 
-El workflow publica **dos tags** por variante: el móvil (`java_21`) y uno fechado e inmutable (`java_21-20260803-a1b2c3d`). Después de una compilación completa también genera como artifact un egg de producción que referencia exclusivamente los tags inmutables. Ese es el JSON que debe importarse en producción; el egg del repositorio conserva tags móviles para desarrollo.
+El workflow publica dos tags por variante: uno m?vil para desarrollo y otro con fecha, commit, ID de ejecuci?n e intento. El artefacto de producci?n utiliza `tag@sha256:digest`, resuelto de las im?genes efectivamente publicadas. El egg fuente conserva los ocho tags m?viles para el contrato de desarrollo; importa en producci?n el artefacto del workflow completo.
 
 Para cambiar la versión del egg, sube `MULTIVERSION_VERSION` en el entrypoint.
 
@@ -321,15 +321,13 @@ Las imágenes fijan `yq` a una versión y checksum concretos; no descargan `late
 
 Pterodactyl ejecuta el script de instalación tanto al **crear** el servidor como al pulsar **Reinstalar**. Al crearlo la carpeta está vacía, así que esto solo actúa en una reinstalación.
 
-Con `WIPE_ON_INSTALL=1` (default) se borra todo el contenido de `/mnt/server` antes de instalar: mundos, plugins, configuraciones. Con `0` se conservan y la reinstalación solo reemplaza el `.jar`.
+Con `WIPE_ON_INSTALL=1` (default) se prepara un servidor limpio y los datos anteriores se retiran **solo despu?s de completar y verificar la instalaci?n**. Con `0` se copia el ?rbol actual a staging y se regenera el runtime, conservando mundos, plugins y configuraciones. Una actualizaci?n de modpack reemplaza sus mods para no dejar versiones retiradas.
 
-**Se borran también los archivos ocultos.** Es la diferencia con el `rm -rf /mnt/server/*` habitual: ese glob no alcanza los dotfiles, así que las marcas del egg (`.multiversion-optimized`, `.multiversion-software`, `.multiversion-update`) sobrevivirían a la reinstalación y el servidor nuevo arrancaría con estado del anterior — sin re-aplicar las configs optimizadas y con el registro de auto-update obsoleto. Por eso se usa:
+Staging vive en `/mnt/server/.multiversion-install`, en el mismo filesystem. Necesita espacio para la copia y las descargas; no utiliza hardlinks. Si falla la preparaci?n se conserva el ?rbol activo. Durante la promoci?n, un diario permite recuperar los renombrados interrumpidos. Al volver a ejecutar Reinstalar se recupera primero y despu?s se procesa la solicitud. El entrypoint bloquea el arranque mientras exista esa operaci?n pendiente. No borres el directorio manualmente: puede contener la ?nica copia anterior.
 
-```bash
-find /mnt/server -mindepth 1 -maxdepth 1 -exec rm -rf {} +
-```
+`SERVER_SOFTWARE=none` sin una solicitud nueva es una operaci?n sin cambios, incluso con wipe activado. Los marcadores se publican junto a los archivos confirmados. Tras una instalaci?n exitosa se elimina la copia temporal anterior: esto no sustituye los backups de Pterodactyl ni permite volver atr?s despu?s de empezar a jugar.
 
-Los backups de Pterodactyl viven fuera de `/mnt/server`, así que no se ven afectados.
+Este flujo cubre el instalador del egg. Las instalaciones directas por la API de Wings que ejecuta Minecraft Versions mantienen su implementaci?n actual.
 
 ### EULA
 

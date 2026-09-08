@@ -5,3 +5,8 @@ desktop.ini
 *.swp
 .vscode/
 .idea/
+
+# Generated artifacts and Python test caches
+__pycache__/
+*.pyc
+dist/

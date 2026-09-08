@@ -43,6 +43,8 @@ TRABAJO=$(mktemp -d)
 trap 'rm -rf "$TRABAJO"' EXIT
 
 head -n "$CORTE" "$INSTALL_SH" > "$TRABAJO/bloque.sh"
+# This bank exercises request resolution only; transaction recovery has its own tests.
+sed -i '/^# BEGIN EMBEDDED SUPPORT/,/^SOFTWARE=/{ /^SOFTWARE=/!d; }' "$TRABAJO/bloque.sh"
 
 # El original hace `mkdir -p /mnt/server; cd /mnt/server` y un `apk add`. Se
 # redirigen al directorio de trabajo y se anula la instalacion de paquetes.
