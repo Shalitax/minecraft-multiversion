@@ -205,7 +205,7 @@
         },
         {
             "name": "Habilitar SIMD",
-            "description": "Acelera algunos cálculos en Pufferfish y Purpur. Necesita Java 16 o superior; en versiones anteriores se ignora sin dar error.",
+            "description": "Optimiza los TPS y consumo de CPU en Pufferfish y Purpur. Necesita Java 16 o superior; en versiones anteriores se ignora sin dar error.",
             "env_variable": "SIMD_OPERATIONS",
             "default_value": "0",
             "user_viewable": true,
@@ -374,8 +374,8 @@
             "field_type": "text"
         },
         {
-            "name": "Analizar malware al arrancar (Java 17+)",
-            "description": "1 activa MCAntiMalware antes de iniciar Minecraft; 0 lo desactiva. Solo funciona con Java 17 o superior; en Java 8, 11 y 16 se omite con un aviso. Revisa plugins/ y mods/ en modo aviso: NO bloquea el arranque ni borra archivos ante detecciones o errores. Informe: .mcantimalware/latest.log. Puede retrasar el inicio hasta 5 minutos por carpeta, mas la primera descarga. No garantiza detectar todo el malware.",
+            "name": "Analizar malware o virus al iniciar (Java 17+)",
+            "description": "Analiza posible malware en los mods y plugins antes de iniciar el servidor. Solo funciona con Java 17 o superior y con software que cargue mods o plugins (Paper, Purpur, Pufferfish, Leaf, Gale, Folia, Velocity, BungeeCord, Waterfall, Sponge y Forge). Los logs se guardan en la carpeta .antimalware/ y se borran al reiniciar el servidor. No es un antivirus completo, pero detecta muchos mods y plugins maliciosos que se cuelan en los modpacks.",
             "env_variable": "ANTIMALWARE_SCAN",
             "default_value": "0",
             "user_viewable": true,
