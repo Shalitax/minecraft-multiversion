@@ -514,3 +514,9 @@ Una falta de espacio durante staging conserva los archivos activos. En modo cons
 ## Enlace rechazado en unix_args.txt al instalar un modpack
 
 La validacion inicial rechazaba todos los enlaces simbolicos. Algunos instaladores generan unix_args.txt como enlace a un archivo de libraries. El instalador ahora convierte los enlaces a archivos existentes dentro de staging en archivos reales antes de validar y publicar. Sigue rechazando enlaces externos, rotos, circulares y enlaces a directorios. No es una opcion de testing. Actualizar el egg importado y repetir la instalacion del modpack desde su modulo si aparecio este error. Esta correccion solo cambia el instalador embebido y no requiere reconstruir la imagen de arranque.
+
+## Archivo activo especial no permitido: /mnt/server/unix_args.txt
+
+Aparece justo despues de "Preparando instalacion aislada" cuando el servidor ya tiene `unix_args.txt` como enlace simbolico en la raiz, normalmente dejado por una instalacion hecha con una version anterior del egg. La correccion anterior solo convertia los enlaces dentro de staging; la validacion del servidor activo los seguia rechazando antes de empezar, asi que ese servidor no podia volver a instalarse.
+
+Ahora el instalador acepta enlaces en el servidor activo sin seguirlos. En modo borrar se mueven a la copia de recuperacion y se eliminan al confirmar. En modo conservar, los enlaces internos a archivos se copian como archivos reales. Un enlace roto, circular, externo o a un directorio sigue deteniendo el modo conservar antes de descargar nada: borrarlo o usar el modo borrar. Actualizar el egg importado en el panel y repetir la instalacion desde el modulo. No requiere reconstruir la imagen de arranque.

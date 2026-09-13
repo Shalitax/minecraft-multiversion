@@ -149,7 +149,8 @@ def recover(root):
     if state['phase'] in {'moving_old', 'restoring'}:
         for name in state['old']:
             previous = tx / 'previous' / name
-            if previous.exists():
+            # lexists: a broken link from the old tree must be restored too.
+            if os.path.lexists(previous):
                 move(previous, root / name)
     # Rename completed journal away atomically before recursive cleanup. A
     # cleanup failure must not turn a valid live tree into a broken journal.
@@ -169,11 +170,44 @@ def inventory(root):
         for name in dirs + files:
             path = Path(base) / name
             info = path.lstat()
-            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode)):
+            # Live links are fingerprinted, renamed and restored; never followed.
+            if not (stat.S_ISREG(info.st_mode) or stat.S_ISDIR(info.st_mode) or stat.S_ISLNK(info.st_mode)):
                 raise ValueError('Archivo activo especial no permitido: ' + str(path))
             result[path.relative_to(root).as_posix()] = [info.st_size, info.st_mtime_ns,
                                                        info.st_ctime_ns, info.st_mode, info.st_ino]
     return result
+
+
+def copy_live_entry(boundary, path, target):
+    mode = path.lstat().st_mode
+    if stat.S_ISDIR(mode):
+        target.mkdir()
+    elif stat.S_ISREG(mode):
+        shutil.copy2(path, target)
+    elif stat.S_ISLNK(mode):
+        try:
+            resolved = path.resolve(strict=True)
+            resolved.relative_to(boundary)
+        except (OSError, RuntimeError, ValueError) as error:
+            raise ValueError('Enlace roto, circular o externo en el servidor: ' + str(path)) from error
+        if not resolved.is_file():
+            raise ValueError('Solo se conservan enlaces internos a archivos: ' + str(path))
+        shutil.copy2(resolved, target)
+    else:
+        raise ValueError('Archivo especial no permitido: ' + str(path))
+
+
+def copy_live(root, source, destination):
+    # Older installs could leave unix_args.txt as a link into libraries. Keep
+    # internal file links as real files; never copy a link or follow one out.
+    boundary = root.resolve(strict=True)
+    copy_live_entry(boundary, source, destination)
+    if not stat.S_ISDIR(source.lstat().st_mode):
+        return
+    for base, dirs, files in os.walk(source, followlinks=False):
+        for name in dirs + files:
+            path = Path(base) / name
+            copy_live_entry(boundary, path, destination / path.relative_to(source))
 
 
 def prepare(root, preserve):
@@ -190,17 +224,8 @@ def prepare(root, preserve):
     save(tx, {'phase': 'preparing', 'old': [], 'new': [], 'baseline': inventory(root)})
     if preserve:
         for source in root.iterdir():
-            if source.name == TRANSACTION:
-                continue
-            if source.is_symlink():
-                raise ValueError('No se conserva un enlace: ' + source.name)
-            if source.is_dir():
-                tree_safe(source)
-                shutil.copytree(source, stage / source.name)
-            elif source.is_file():
-                shutil.copy2(source, stage / source.name)
-            else:
-                raise ValueError('Archivo especial no permitido: ' + source.name)
+            if source.name != TRANSACTION:
+                copy_live(root, source, stage / source.name)
     return stage
 
 
@@ -209,6 +234,8 @@ def commit(root):
     if state['phase'] != 'preparing':
         raise ValueError('La instalacion no esta preparada.')
     stage = tx / 'staged'
+    # inventory() also rejects special live files. Live links (unix_args.txt
+    # from older installs) are only renamed into previous/, never followed.
     if inventory(root) != state.get('baseline'):
         raise ValueError('Los archivos activos cambiaron durante la instalacion; se conserva su estado actual. Reintenta sin operaciones simultaneas.')
     materialize_file_links(stage)
@@ -224,12 +251,6 @@ def commit(root):
     for name in (TRANSACTION, '.multiversion-install-cleanup'):
         if os.path.lexists(stage / name):
             raise ValueError('El paquete contiene una ruta reservada: ' + name)
-    for path in root.iterdir():
-        if path.name != TRANSACTION:
-            if path.is_symlink() or not (path.is_file() or path.is_dir()):
-                raise ValueError('Archivo activo especial no permitido: ' + path.name)
-            if path.is_dir():
-                tree_safe(path)
     state.update(old=[p.name for p in root.iterdir() if p.name != TRANSACTION],
                  new=[p.name for p in stage.iterdir()], phase='moving_old')
     save(tx, state)
