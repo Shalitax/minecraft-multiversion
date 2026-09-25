@@ -721,12 +721,15 @@ echo "=================================================="
 
 if [ "${SOFTWARE}" = "none" ]; then
     if [ "${MODPACK_REQUEST}" = "1" ]; then
+        # Pinned to minecraft_modpack_server_installer 0.3.0 (published
+        # 2026-09-21). The URL always serves the latest build, so every upstream
+        # release breaks installs here until the new hashes are reviewed.
         MODPACK_URL="https://www.ric-rac.org/minecraft-modpack-server-installer/x86_64-unknown-linux-musl"
-        MODPACK_SHA256="ea443ae5982f00ba292c9cc0cd71d7f60c5544d4440151a7be80144f4feb925a"
+        MODPACK_SHA256="10f02952a479288791267f7ec8ea59d753ad3c3c9bae12a961fc2b799f37ee65"
         case "$(uname -m)" in
             arm64|aarch64)
                 MODPACK_URL="https://www.ric-rac.org/minecraft-modpack-server-installer/aarch64-unknown-linux-musl"
-                MODPACK_SHA256="062bbfcda1c6bad64e481ec396a83b9d27f57ac080363332079bcd47cd962029"
+                MODPACK_SHA256="2edd1ce939047b25649e0416a914b7ddcdf0e5ac33c03823da4822784d41eae3"
                 ;;
         esac
 

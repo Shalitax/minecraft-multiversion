@@ -192,6 +192,30 @@ instalación se detiene con un mensaje claro en vez de dejar un servidor a media
 **Respuesta:** reintentar más tarde, o instalar otro software. Paper y Vanilla
 son los más fiables porque sus APIs casi nunca fallan.
 
+### `ERROR: el instalador de modpacks cambio o llego corrupto; no se ejecutara.`
+
+Sale al instalar un modpack desde Hex Minecraft Modpacks. El egg descarga el
+instalador externo de Ric-Rac y compara su SHA-256 con el fijado en
+`install.sh`. Esa URL siempre sirve la última versión, así que **cada versión
+nueva del instalador rompe todas las instalaciones de modpacks** hasta que se
+actualiza el hash. El servidor anterior se restaura solo.
+
+Ojo: Wings da la instalación por correcta aunque termine con este error. En el
+panel no aparece como fallida; solo lo delata este registro.
+
+**Respuesta:** no es del cliente. Escalar. Para el equipo técnico:
+
+1. Descargar los dos binarios (`x86_64-unknown-linux-musl` y
+   `aarch64-unknown-linux-musl`) y comprobar que se identifican como
+   `minecraft_modpack_server_installer/<versión> (contact@ric-rac.org)` y siguen
+   aceptando `--provider`, `--modpack-id`, `--modpack-version-id` y
+   `--directory`.
+2. Poner sus `sha256sum` en `install.sh`, ejecutar `./sync-egg.sh` y actualizar
+   el egg en el panel.
+
+Si el hash no coincide y el binario **no** es una versión nueva del mismo autor,
+no se actualiza: puede ser una descarga manipulada.
+
 ---
 
 ## Problemas de versión de Java
