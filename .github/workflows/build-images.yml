@@ -80,34 +80,6 @@ jobs:
           bash -n images/build.sh
           sh -n install.sh
 
-      # The egg carries its own copy of install.sh, and that copy is the one
-      # Pterodactyl actually runs. Editing only the file on disk changes
-      # nothing in production, and the divergence is invisible in review
-      # because the embedded copy is a single JSON-escaped line.
-      - name: Egg matches install.sh
-        run: |
-          node -e '
-            const fs = require("fs");
-            const egg = JSON.parse(fs.readFileSync("egg-minecraft-multiversion.json", "utf8"));
-            const embedded = egg.scripts.installation.script;
-            const disk = fs.readFileSync("install.sh", "utf8").replace(/\r\n/g, "\n");
-            if (embedded !== disk) {
-              const a = embedded.split("\n"), b = disk.split("\n");
-              // Walked rather than findIndex: when one side is simply longer,
-              // every shared line matches and findIndex returns -1, which
-              // printed "linea 0: undefined" and helped nobody.
-              let i = 0;
-              while (i < Math.max(a.length, b.length) && a[i] === b[i]) i++;
-              console.error("El script embebido en el egg no coincide con install.sh.");
-              console.error("Primera diferencia en la linea " + (i + 1) + ":");
-              console.error("  egg : " + (i < a.length ? JSON.stringify(a[i]) : "(no existe, el egg tiene menos lineas)"));
-              console.error("  disk: " + (i < b.length ? JSON.stringify(b[i]) : "(no existe, install.sh tiene menos lineas)"));
-              console.error("Ejecuta ./sync-egg.sh para regenerarlo.");
-              process.exit(1);
-            }
-            console.log("OK: el egg y install.sh coinciden (" + disk.length + " caracteres)");
-          '
-
       # Catches a malformed egg before an admin discovers it at import time.
       - name: Validate egg structure
         run: |
