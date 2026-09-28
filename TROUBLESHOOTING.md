@@ -30,8 +30,8 @@ pantalla antes de que el servidor empiece a escribir.
 Las dos primeras líneas del bloque identifican el entorno:
 
 ```
-[i] Java 21.0.5 (version 21) | Zona horaria UTC | IP 172.18.0.5
-[i] Egg Multiversion v1.3.0 | imagen 2026-08-03 01:34 UTC (20260803-a1b2c3d)
+[i] Java 21.0.5 (version 21)
+[i] Multiversion v1.3.0 | imagen 2026-08-03 01:34 UTC (20260803-a1b2c3d)
 ```
 
 > **Antes de reiniciar un servidor que falló, copia el error.** La limpieza de
@@ -67,18 +67,21 @@ Causas habituales: el cliente lo borró desde el gestor de archivos, o lo renomb
 sin actualizar la opción **Archivo JAR del servidor**.
 
 **Respuesta:** comprobar que el nombre en la pestaña Startup coincide con el
-archivo real. Si el archivo no está, reinstalar desde el panel.
+archivo real. Si el archivo no está, volver a instalar la versión desde la
+pestaña **Versiones**, que conserva el mundo. **Reinstalar** desde el panel
+también lo arregla, pero borra todo.
 
-### `[x] Falta el archivo de argumentos 'libraries/...'. Reinstala el servidor desde el panel.`
+### `[x] Falta el archivo de argumentos 'libraries/...'. Vuelve a instalar la version desde la pestana Versiones del panel.`
 
 Es un servidor Forge o NeoForge al que le falta parte de su árbol de librerías.
 Suele pasar si el cliente borró la carpeta `libraries/` creyendo que sobraba, o
 si una instalación se cortó a medias.
 
-**Respuesta:** reinstalar. No se puede recuperar de otra forma: ese archivo lo
-genera el instalador de Forge y contiene el classpath completo.
+**Respuesta:** volver a instalar la versión desde la pestaña **Versiones**. No se
+puede recuperar de otra forma: ese archivo lo genera el instalador de Forge y
+contiene el classpath completo. Evitar **Reinstalar**: siempre borra todo.
 
-### `[x] La descarga esta corrupta: el hash no coincide con el publicado.`
+### `[x] La descarga llego danada (fallo la verificacion de integridad).`
 
 Una actualización automática se descargó incompleta. **El jar anterior se
 conserva**, así que el servidor sigue funcionando con la versión previa.
@@ -168,7 +171,7 @@ puede reinstalar sin limpiar nada a mano.
 
 **Respuesta:** reintentar; si vuelve a fallar, ofrecer Paper.
 
-### `ERROR: no se pudo consultar las versiones de Arclight en GitHub.`
+### `ERROR: no se pudo consultar las versiones de arclight.`
 
 GitHub limita a **60 consultas por hora y por IP**, y esa IP la comparte todo el
 nodo. Con varias instalaciones de Arclight seguidas se agota.
@@ -176,7 +179,7 @@ nodo. Con varias instalaciones de Arclight seguidas se agota.
 **Respuesta:** reintentar en unos minutos. Solo afecta a Arclight; ningún otro
 software usa la API de GitHub.
 
-### `ERROR: no se pudo instalar ningun Java para ejecutar el instalador.`
+### `ERROR: no se pudo preparar Java para instalar X. Contacta con soporte.`
 
 El contenedor de instalación no trae JVM y se instala una al vuelo solo para
 Forge, NeoForge y Quilt. Si esto falla, el nodo no llega a los repositorios de
@@ -184,7 +187,7 @@ Alpine.
 
 **Respuesta:** es un problema de red del nodo, no del cliente. Escalar.
 
-### `La API del proyecto no respondio.`
+### `El servicio de descargas de ese software no respondio.`
 
 El proyecto elegido (Mohist, Purpur, Pufferfish...) tiene su API caída. La
 instalación se detiene con un mensaje claro en vez de dejar un servidor a medias.
@@ -192,29 +195,41 @@ instalación se detiene con un mensaje claro en vez de dejar un servidor a media
 **Respuesta:** reintentar más tarde, o instalar otro software. Paper y Vanilla
 son los más fiables porque sus APIs casi nunca fallan.
 
-### `ERROR: el instalador de modpacks cambio o llego corrupto; no se ejecutara.`
+### `Aviso: el instalador de modpacks se actualizo y paso la verificacion (huella ...).`
 
 Sale al instalar un modpack desde Hex Minecraft Modpacks. El egg descarga el
-instalador externo de Ric-Rac y compara su SHA-256 con el fijado en
-`install.sh`. Esa URL siempre sirve la última versión, así que **cada versión
-nueva del instalador rompe todas las instalaciones de modpacks** hasta que se
-actualiza el hash. El servidor anterior se restaura solo.
+instalador externo de Ric-Rac y compara su SHA-256 con los revisados en
+`install.sh` (`MODPACK_KNOWN_SHA256`). Esa URL siempre sirve la última versión,
+y Ric-Rac la reemplaza incluso sin cambiar el número de versión.
+
+**Medida temporal:** un hash desconocido ya no rompe las instalaciones. Antes de
+ejecutarlo, el egg comprueba que sea un ejecutable Linux de la arquitectura del
+nodo, de entre 1 y 100 MB, que se identifique como
+`minecraft_modpack_server_installer/<versión> (contact@ric-rac.org)` y que siga
+aceptando `--provider`, `--modpack-id`, `--modpack-version-id` y `--directory`.
+Si pasa, se ejecuta y el registro deja este aviso con la arquitectura y la
+«huella»: los primeros 12 caracteres del SHA-256 nuevo, para identificarlo sin
+enseñarle detalles al cliente. Estas comprobaciones detectan descargas corruptas o equivocadas, **no**
+un ric-rac.org comprometido: quien sirva desde ahí puede incluir esos textos.
+
+**Respuesta:** no es del cliente; el modpack se instala igual. Para el equipo
+técnico, cuando aparezca: descargar los dos binarios (`x86_64-unknown-linux-musl`
+y `aarch64-unknown-linux-musl`), revisarlos, añadir sus `sha256sum` a
+`MODPACK_KNOWN_SHA256` en `install.sh` (separados por espacios), ejecutar
+`./sync-egg.sh` y actualizar el egg en el panel.
+
+### `ERROR: el instalador de modpacks no supero la verificacion de integridad; no se ejecutara. Contacta con soporte.`
+
+El binario descargado tiene un hash desconocido **y** falla alguna de las
+comprobaciones de arriba; la línea anterior del registro dice cuál. Suele ser una
+página de error servida en lugar del binario, o un cambio de interfaz del
+instalador. El servidor anterior se restaura solo.
 
 Ojo: Wings da la instalación por correcta aunque termine con este error. En el
 panel no aparece como fallida; solo lo delata este registro.
 
-**Respuesta:** no es del cliente. Escalar. Para el equipo técnico:
-
-1. Descargar los dos binarios (`x86_64-unknown-linux-musl` y
-   `aarch64-unknown-linux-musl`) y comprobar que se identifican como
-   `minecraft_modpack_server_installer/<versión> (contact@ric-rac.org)` y siguen
-   aceptando `--provider`, `--modpack-id`, `--modpack-version-id` y
-   `--directory`.
-2. Poner sus `sha256sum` en `install.sh`, ejecutar `./sync-egg.sh` y actualizar
-   el egg en el panel.
-
-Si el hash no coincide y el binario **no** es una versión nueva del mismo autor,
-no se actualiza: puede ser una descarga manipulada.
+**Respuesta:** no es del cliente. Escalar. Si el binario **no** es una versión
+nueva del mismo autor, no se fija su hash: puede ser una descarga manipulada.
 
 ---
 
@@ -525,15 +540,15 @@ Con eso se reproduce casi cualquier caso. El comando de arranque es
 especialmente útil: dice exactamente qué flags se aplicaron y desde qué archivo
 se lanzó el servidor.
 
-## Instalaci?n pendiente de recuperaci?n (1.5.0)
+## Instalación sin terminar al arrancar
 
-Si aparece ?hay una instalacion pendiente de recuperacion?, mantener el servidor detenido y ejecutar Reinstalar con el egg 1.5.0. El instalador recupera primero el diario anterior y despu?s procesa la solicitud. No borrar ni mover manualmente `.multiversion-install`: puede contener los archivos anteriores necesarios para recuperarse.
+Si la consola dice «hay una instalacion sin terminar y el servidor no puede iniciar», existe `.multiversion-install` de una instalación interrumpida. Mantener el servidor detenido. Ejecutar **Reinstalar** recupera primero el diario anterior y después procesa la instalación, pero **Reinstalar siempre borra todo**: si hay que conservar datos, recuperarlos del respaldo periódico. No borrar ni mover manualmente `.multiversion-install`: puede contener los archivos anteriores necesarios para recuperarse.
 
-Si el diario es inv?lido, faltan permisos o existe `.multiversion-install-cleanup`, escalar a soporte y conservar una copia del volumen antes de intervenir. No forzar el arranque de un ?rbol incompleto. Tras una instalaci?n confirmada, la carpeta cleanup solo corresponde a la limpieza final; requiere inspecci?n antes de retirarla.
+Si la instalación falla con «Error interno de instalacion (recuperacion N)» o «(limpieza N)», el diario es inválido, faltan permisos o existe `.multiversion-install-cleanup`: conservar una copia del volumen antes de intervenir. No forzar el arranque de un árbol incompleto. Tras una instalación confirmada, la carpeta cleanup solo corresponde a la limpieza final; requiere inspección antes de retirarla.
 
-Una falta de espacio durante staging conserva los archivos activos. En modo conservar hace falta espacio para una copia de los datos adem?s del runtime nuevo. Un mensaje de archivos activos modificados indica una operaci?n simult?nea: cerrar las operaciones de m?dulos/SFTP y reintentar.
+Una falta de espacio durante staging conserva los archivos activos. Un modpack que conserva datos necesita espacio para una copia de los datos además del software nuevo. Un mensaje de archivos activos modificados indica una operación simultánea: cerrar las operaciones de módulos/SFTP y reintentar.
 
-?No se pudo reproducir la build guardada? ya no activa un instalador alternativo. Reintentar cuando mcjars est? disponible o cambiar coherentemente la build/software desde el m?dulo. No vaciar la build solo para ocultar el error si se necesita reproducir exactamente la instalaci?n anterior.
+«No se pudo descargar la version configurada» sale cuando la build guardada por Hex Minecraft Versions coincide con `SERVER_SOFTWARE` y `SERVER_VERSION` pero mcjars no responde. Reintentar cuando mcjars esté disponible. Si la build no coincide con esas variables (un administrador las cambió), ya no es un error: se ignora y se instala lo que dicen las variables con el instalador del egg.
 
 ## Enlace rechazado en unix_args.txt al instalar un modpack
 
@@ -541,6 +556,6 @@ La validacion inicial rechazaba todos los enlaces simbolicos. Algunos instalador
 
 ## Archivo activo especial no permitido: /mnt/server/unix_args.txt
 
-Aparece justo despues de "Preparando instalacion aislada" cuando el servidor ya tiene `unix_args.txt` como enlace simbolico en la raiz, normalmente dejado por una instalacion hecha con una version anterior del egg. La correccion anterior solo convertia los enlaces dentro de staging; la validacion del servidor activo los seguia rechazando antes de empezar, asi que ese servidor no podia volver a instalarse.
+Aparece justo despues de "Preparando la instalacion" cuando el servidor ya tiene `unix_args.txt` como enlace simbolico en la raiz, normalmente dejado por una instalacion hecha con una version anterior del egg. La correccion anterior solo convertia los enlaces dentro de staging; la validacion del servidor activo los seguia rechazando antes de empezar, asi que ese servidor no podia volver a instalarse.
 
 Ahora el instalador acepta enlaces en el servidor activo sin seguirlos. En modo borrar se mueven a la copia de recuperacion y se eliminan al confirmar. En modo conservar, los enlaces internos a archivos se copian como archivos reales. Un enlace roto, circular, externo o a un directorio sigue deteniendo el modo conservar antes de descargar nada: borrarlo o usar el modo borrar. Actualizar el egg importado en el panel y repetir la instalacion desde el modulo. No requiere reconstruir la imagen de arranque.

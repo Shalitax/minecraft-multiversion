@@ -6,6 +6,7 @@ No server process may run while a transaction is present.
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import sys
@@ -57,7 +58,7 @@ def materialize_file_links(root):
                 target = path.resolve(strict=True)
                 target.relative_to(boundary)
             except (OSError, RuntimeError, ValueError) as error:
-                raise ValueError('Enlace roto, circular o fuera de staging: ' + str(path)) from error
+                raise ValueError('Enlace no permitido en la instalacion: ' + str(path)) from error
             if not target.is_file():
                 raise ValueError('Solo se permiten enlaces internos a archivos: ' + str(path))
             links.append((path, target))
@@ -85,19 +86,19 @@ def tree_safe(root):
 def journal(root):
     tx = root / TRANSACTION
     if tx.is_symlink() or not tx.is_dir():
-        raise ValueError('Directorio de recuperacion no valido; requiere soporte.')
+        raise ValueError('Error interno de instalacion (recuperacion 1). Contacta con soporte.')
     for name in ('journal.json', 'previous', 'staged'):
         if (tx / name).is_symlink():
-            raise ValueError('Enlace en metadatos de recuperacion.')
+            raise ValueError('Error interno de instalacion (recuperacion 2). Contacta con soporte.')
     state = json.loads((tx / 'journal.json').read_text(encoding='utf8'))
     if state.get('phase') not in {'preparing', 'moving_old', 'installing', 'removing_new', 'restoring', 'committed'}:
-        raise ValueError('Fase de recuperacion no valida.')
+        raise ValueError('Error interno de instalacion (recuperacion 3). Contacta con soporte.')
     for key in ('old', 'new'):
         if not isinstance(state.get(key), list) or any(
             not isinstance(n, str) or n in {'', '.', '..', TRANSACTION}
             or '/' in n or '\\' in n or '\x00' in n for n in state[key]
         ):
-            raise ValueError('Rutas del diario no validas.')
+            raise ValueError('Error interno de instalacion (recuperacion 4). Contacta con soporte.')
     return tx, state
 
 
@@ -130,7 +131,7 @@ def recover(root):
     # cleanup failure must not turn a valid live tree into a broken journal.
     trash = root / '.multiversion-install-cleanup'
     if os.path.lexists(trash):
-        raise ValueError('Limpieza pendiente: requiere soporte antes de continuar.')
+        raise ValueError('Error interno de instalacion (limpieza 1). Contacta con soporte.')
     move(tx, trash)
     remove(trash)
     sync_dir(root)
@@ -187,7 +188,7 @@ def copy_live(root, source, destination):
 def prepare(root, preserve):
     recover(root)
     if os.path.lexists(root / '.multiversion-install-cleanup'):
-        raise ValueError('Limpieza pendiente de una instalacion anterior; requiere soporte.')
+        raise ValueError('Error interno de instalacion (limpieza 2). Contacta con soporte.')
     # Reserve the transaction name; never trust a pre-existing directory.
     tx = root / TRANSACTION
     tx.mkdir(mode=0o700)
@@ -206,7 +207,7 @@ def prepare(root, preserve):
 def commit(root):
     tx, state = journal(root)
     if state['phase'] != 'preparing':
-        raise ValueError('La instalacion no esta preparada.')
+        raise ValueError('Error interno de instalacion (preparacion). Contacta con soporte.')
     stage = tx / 'staged'
     # inventory() also rejects special live files. Live links (unix_args.txt
     # from older installs) are only renamed into previous/, never followed.
@@ -267,7 +268,7 @@ def safe_url(value):
 def recipe(root, payload):
     groups = payload.get('build', {}).get('installation')
     if not isinstance(groups, list) or not groups:
-        raise ValueError('Receta vacia.')
+        raise ValueError('Los datos de instalacion de esta build estan vacios.')
     steps = []
     for group in groups:
         if not isinstance(group, list) or not group:
@@ -288,7 +289,7 @@ def recipe(root, payload):
                 raise ValueError('Tipo de paso no soportado: ' + str(kind))
             steps.append(step)
     if not any(s['type'] == 'download' for s in steps):
-        raise ValueError('La receta no descarga un runtime.')
+        raise ValueError('Los datos de instalacion de esta build no descargan el servidor.')
     return steps
 
 
@@ -340,7 +341,28 @@ def runtime(root, jar):
             with zipfile.ZipFile(candidate) as bundle:
                 if 'META-INF/MANIFEST.MF' in bundle.namelist() and bundle.testzip() is None:
                     return
-    raise ValueError('La instalacion no dejo un JAR o args file valido; se conserva el servidor anterior.')
+    raise ValueError('La instalacion no dejo un servidor valido; se conservan los archivos anteriores.')
+
+
+def ricrac(path, arch):
+    # Sanity checks for a Ric-Rac modpack installer whose hash is not pinned.
+    # They catch corrupt or unrelated downloads, not a compromised ric-rac.org:
+    # anyone serving from there can embed these same strings.
+    machine = {'x86_64': 0x3E, 'aarch64': 0xB7}.get(arch)
+    if machine is None:
+        raise ValueError('Arquitectura no soportada: ' + arch)
+    data = path.read_bytes()
+    if not 1024**2 <= len(data) <= 100 * 1024**2:
+        raise ValueError('Tamano inesperado del instalador de modpacks: ' + str(len(data)) + ' bytes.')
+    if data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1 or int.from_bytes(data[18:20], 'little') != machine:
+        raise ValueError('El instalador de modpacks no es un ejecutable Linux de 64 bits para ' + arch + '.')
+    identity = re.search(rb'minecraft_modpack_server_installer/[0-9]+\.[0-9]+\.[0-9]+ \(contact@ric-rac\.org\)', data)
+    if identity is None:
+        raise ValueError('El instalador de modpacks descargado no es el esperado.')
+    for option in (b'provider', b'modpack-id', b'modpack-version-id', b'directory'):
+        if option not in data:
+            raise ValueError('El instalador de modpacks ya no acepta --' + option.decode() + '.')
+    print(identity.group(0).decode())
 
 
 def main():
@@ -361,6 +383,8 @@ def main():
         extract(root, *args)
     elif action == 'runtime':
         runtime(root, args[0])
+    elif action == 'ricrac':
+        ricrac(root, args[0])
     else:
         raise ValueError('Operacion no soportada.')
 

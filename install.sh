@@ -32,6 +32,7 @@ No server process may run while a transaction is present.
 import json
 import os
 from pathlib import Path
+import re
 import shutil
 import stat
 import sys
@@ -83,7 +84,7 @@ def materialize_file_links(root):
                 target = path.resolve(strict=True)
                 target.relative_to(boundary)
             except (OSError, RuntimeError, ValueError) as error:
-                raise ValueError('Enlace roto, circular o fuera de staging: ' + str(path)) from error
+                raise ValueError('Enlace no permitido en la instalacion: ' + str(path)) from error
             if not target.is_file():
                 raise ValueError('Solo se permiten enlaces internos a archivos: ' + str(path))
             links.append((path, target))
@@ -111,19 +112,19 @@ def tree_safe(root):
 def journal(root):
     tx = root / TRANSACTION
     if tx.is_symlink() or not tx.is_dir():
-        raise ValueError('Directorio de recuperacion no valido; requiere soporte.')
+        raise ValueError('Error interno de instalacion (recuperacion 1). Contacta con soporte.')
     for name in ('journal.json', 'previous', 'staged'):
         if (tx / name).is_symlink():
-            raise ValueError('Enlace en metadatos de recuperacion.')
+            raise ValueError('Error interno de instalacion (recuperacion 2). Contacta con soporte.')
     state = json.loads((tx / 'journal.json').read_text(encoding='utf8'))
     if state.get('phase') not in {'preparing', 'moving_old', 'installing', 'removing_new', 'restoring', 'committed'}:
-        raise ValueError('Fase de recuperacion no valida.')
+        raise ValueError('Error interno de instalacion (recuperacion 3). Contacta con soporte.')
     for key in ('old', 'new'):
         if not isinstance(state.get(key), list) or any(
             not isinstance(n, str) or n in {'', '.', '..', TRANSACTION}
             or '/' in n or '\\' in n or '\x00' in n for n in state[key]
         ):
-            raise ValueError('Rutas del diario no validas.')
+            raise ValueError('Error interno de instalacion (recuperacion 4). Contacta con soporte.')
     return tx, state
 
 
@@ -156,7 +157,7 @@ def recover(root):
     # cleanup failure must not turn a valid live tree into a broken journal.
     trash = root / '.multiversion-install-cleanup'
     if os.path.lexists(trash):
-        raise ValueError('Limpieza pendiente: requiere soporte antes de continuar.')
+        raise ValueError('Error interno de instalacion (limpieza 1). Contacta con soporte.')
     move(tx, trash)
     remove(trash)
     sync_dir(root)
@@ -213,7 +214,7 @@ def copy_live(root, source, destination):
 def prepare(root, preserve):
     recover(root)
     if os.path.lexists(root / '.multiversion-install-cleanup'):
-        raise ValueError('Limpieza pendiente de una instalacion anterior; requiere soporte.')
+        raise ValueError('Error interno de instalacion (limpieza 2). Contacta con soporte.')
     # Reserve the transaction name; never trust a pre-existing directory.
     tx = root / TRANSACTION
     tx.mkdir(mode=0o700)
@@ -232,7 +233,7 @@ def prepare(root, preserve):
 def commit(root):
     tx, state = journal(root)
     if state['phase'] != 'preparing':
-        raise ValueError('La instalacion no esta preparada.')
+        raise ValueError('Error interno de instalacion (preparacion). Contacta con soporte.')
     stage = tx / 'staged'
     # inventory() also rejects special live files. Live links (unix_args.txt
     # from older installs) are only renamed into previous/, never followed.
@@ -293,7 +294,7 @@ def safe_url(value):
 def recipe(root, payload):
     groups = payload.get('build', {}).get('installation')
     if not isinstance(groups, list) or not groups:
-        raise ValueError('Receta vacia.')
+        raise ValueError('Los datos de instalacion de esta build estan vacios.')
     steps = []
     for group in groups:
         if not isinstance(group, list) or not group:
@@ -314,7 +315,7 @@ def recipe(root, payload):
                 raise ValueError('Tipo de paso no soportado: ' + str(kind))
             steps.append(step)
     if not any(s['type'] == 'download' for s in steps):
-        raise ValueError('La receta no descarga un runtime.')
+        raise ValueError('Los datos de instalacion de esta build no descargan el servidor.')
     return steps
 
 
@@ -366,7 +367,28 @@ def runtime(root, jar):
             with zipfile.ZipFile(candidate) as bundle:
                 if 'META-INF/MANIFEST.MF' in bundle.namelist() and bundle.testzip() is None:
                     return
-    raise ValueError('La instalacion no dejo un JAR o args file valido; se conserva el servidor anterior.')
+    raise ValueError('La instalacion no dejo un servidor valido; se conservan los archivos anteriores.')
+
+
+def ricrac(path, arch):
+    # Sanity checks for a Ric-Rac modpack installer whose hash is not pinned.
+    # They catch corrupt or unrelated downloads, not a compromised ric-rac.org:
+    # anyone serving from there can embed these same strings.
+    machine = {'x86_64': 0x3E, 'aarch64': 0xB7}.get(arch)
+    if machine is None:
+        raise ValueError('Arquitectura no soportada: ' + arch)
+    data = path.read_bytes()
+    if not 1024**2 <= len(data) <= 100 * 1024**2:
+        raise ValueError('Tamano inesperado del instalador de modpacks: ' + str(len(data)) + ' bytes.')
+    if data[:4] != b'\x7fELF' or data[4] != 2 or data[5] != 1 or int.from_bytes(data[18:20], 'little') != machine:
+        raise ValueError('El instalador de modpacks no es un ejecutable Linux de 64 bits para ' + arch + '.')
+    identity = re.search(rb'minecraft_modpack_server_installer/[0-9]+\.[0-9]+\.[0-9]+ \(contact@ric-rac\.org\)', data)
+    if identity is None:
+        raise ValueError('El instalador de modpacks descargado no es el esperado.')
+    for option in (b'provider', b'modpack-id', b'modpack-version-id', b'directory'):
+        if option not in data:
+            raise ValueError('El instalador de modpacks ya no acepta --' + option.decode() + '.')
+    print(identity.group(0).decode())
 
 
 def main():
@@ -387,6 +409,8 @@ def main():
         extract(root, *args)
     elif action == 'runtime':
         runtime(root, args[0])
+    elif action == 'ricrac':
+        ricrac(root, args[0])
     else:
         raise ValueError('Operacion no soportada.')
 
@@ -426,7 +450,7 @@ finish_install() {
     fi
     cd "${MV_SERVER_ROOT}"
     python3 "${MV_SUPPORT}" commit "${MV_SERVER_ROOT}"
-    echo "Instalacion confirmada; archivos y marcadores publicados."
+    echo "Archivos del servidor listos."
 }
 
 SOFTWARE=$(echo "${SERVER_SOFTWARE:-paper}" | tr '[:upper:]' '[:lower:]')
@@ -463,12 +487,12 @@ MODPACK_NONCE=""
 # modpack pendiente es el propio modulo, que vacia la variable al instalar.
 if [ -n "${MODPACK_REQUEST_B64}" ]; then
     if [ "${HEXMINECRAFTMODPACK_PROTOCOL:-}" != "2" ]; then
-        echo "ERROR: solicitud de Hex Minecraft Modpacks incompatible." >&2
+        echo "ERROR: la solicitud del modpack no es compatible con este servidor. Contacta con soporte." >&2
         exit 1
     fi
 
     if ! MODPACK_JSON=$(printf '%s' "${MODPACK_REQUEST_B64}" | base64 -d 2>/dev/null); then
-        echo "ERROR: la solicitud de modpack no usa Base64 valido." >&2
+        echo "ERROR: la solicitud del modpack llego danada. Vuelve a intentarlo desde el instalador de modpacks." >&2
         exit 1
     fi
 
@@ -486,13 +510,13 @@ if [ -n "${MODPACK_REQUEST_B64}" ]; then
         (.mode == "preserve" or .mode == "wipe") and
         (.eula == 0 or .eula == 1)
     ' >/dev/null 2>&1; then
-        echo "ERROR: la solicitud interna de modpack no es valida." >&2
+        echo "ERROR: la solicitud del modpack llego danada. Vuelve a intentarlo desde el instalador de modpacks." >&2
         exit 1
     fi
 
     MODPACK_NONCE=$(printf '%s' "${MODPACK_JSON}" | jq -r '.nonce')
     case "${MODPACK_NONCE}" in
-        *[!a-f0-9]*) echo "ERROR: nonce de modpack no valido." >&2; exit 1 ;;
+        *[!a-f0-9]*) echo "ERROR: la solicitud del modpack llego danada. Vuelve a intentarlo desde el instalador de modpacks." >&2; exit 1 ;;
     esac
 
     # El archivo dedicado manda; el marcador del modpack se sigue leyendo para
@@ -507,7 +531,7 @@ if [ -n "${MODPACK_REQUEST_B64}" ]; then
 
     if [ "${CONSUMED_NONCE}" = "${MODPACK_NONCE}" ]; then
         MODPACK_ALREADY_CONSUMED=1
-        echo "La solicitud de Hex Minecraft Modpacks ya fue consumida; no se repetira."
+        echo "Este modpack ya se instalo antes; no se vuelve a instalar."
     else
         MODPACK_PROVIDER=$(printf '%s' "${MODPACK_JSON}" | jq -r '.provider' | tr '[:upper:]' '[:lower:]')
         MODPACK_ID=$(printf '%s' "${MODPACK_JSON}" | jq -r '.modpack_id')
@@ -520,14 +544,14 @@ if [ -n "${MODPACK_REQUEST_B64}" ]; then
 
         case "${MODPACK_PROVIDER}" in
             atlauncher|curseforge|feedthebeast|modrinth|technic|voidswrath) ;;
-            *) echo "ERROR: proveedor de modpacks no permitido." >&2; exit 1 ;;
+            *) echo "ERROR: ese proveedor de modpacks no esta disponible." >&2; exit 1 ;;
         esac
 
         EULA="${MODPACK_EULA}"
         VERSION="${MODPACK_MINECRAFT_VERSION}"
         MODPACK_REQUEST=1
         INSTALL_MODE="${MODPACK_MODE}"
-        echo "Solicitud segura recibida desde Hex Minecraft Modpacks."
+        echo "Solicitud segura recibida desde el instalador de Modpacks."
     fi
 fi
 
@@ -546,14 +570,14 @@ case "${JARFILE}" in
     *) echo "ERROR: el archivo de arranque debe terminar en .jar." >&2; exit 1 ;;
 esac
 if [ "${MODPACK_REQUEST}" = "1" ] && [ "${SOFTWARE}" != "none" ]; then
-    echo "ERROR: la solicitud de modpack requiere SERVER_SOFTWARE=none." >&2
+    echo "ERROR: la configuracion de este servidor no permite instalar modpacks. Contacta con soporte." >&2
     exit 1
 fi
 MV_PRESERVE=wipe
 if [ "${MODPACK_REQUEST}" = "1" ] && [ "${MODPACK_MODE}" = "preserve" ]; then
     MV_PRESERVE=preserve
 fi
-echo "Preparando instalacion aislada; el servidor anterior se conserva hasta confirmar."
+echo "Preparando la instalacion; los archivos actuales se conservan hasta que termine."
 INSTALL_ROOT=$(python3 "${MV_SUPPORT}" prepare "${MV_SERVER_ROOT}" "${MV_PRESERVE}")
 cd "${INSTALL_ROOT}"
 # Replay bookkeeping only; volume owners can modify this file.
@@ -561,7 +585,7 @@ if [ -f "${MV_SERVER_ROOT}/.multiversion-consumed-nonce" ] && [ ! -L "${MV_SERVE
     cp "${MV_SERVER_ROOT}/.multiversion-consumed-nonce" .multiversion-consumed-nonce
 fi
 if [ "${MV_PRESERVE}" = "preserve" ]; then
-    echo "Modpack con datos conservados: se limpia solo el runtime anterior; mundos, plugins y configuraciones se conservan."
+    echo "Se conservan mundos, plugins y configuraciones; se reemplazan los archivos del software anterior."
 
     # Old loader trees win over a newly downloaded plain jar in the
     # entrypoint detection order. Regenerating these files is required
@@ -586,7 +610,7 @@ if [ "${MV_PRESERVE}" = "preserve" ]; then
     # A modpack update must not leave removed mods beside the new pack.
     rm -rf mods coremods
 else
-    echo "Instalacion limpia preparada; los datos anteriores se retiraran solo al confirmar."
+    echo "Instalacion limpia: los archivos actuales se borraran al terminar."
 fi
 
 UA="pterodactyl-mc-multiversion/1.0 (+https://hexservers.com)"
@@ -699,28 +723,38 @@ echo "=================================================="
 
 if [ "${SOFTWARE}" = "none" ]; then
     if [ "${MODPACK_REQUEST}" = "1" ]; then
-        # Pinned to minecraft_modpack_server_installer 0.3.0 as re-published
-        # on 2026-09-28 (same version string, new binaries; no upstream
-        # checksums to confirm it). The URL always serves the latest build, so
-        # every upstream release breaks installs here until the new hashes are
-        # reviewed.
-        MODPACK_URL="https://www.ric-rac.org/minecraft-modpack-server-installer/x86_64-unknown-linux-musl"
-        MODPACK_SHA256="304ea3f89a62a07105f33b321ca8057460a4e33a29786e2a4bf7fd1c917b896b"
+        # Reviewed builds of minecraft_modpack_server_installer, space
+        # separated: 0.3.0 as re-published on 2026-09-28. The URL always serves
+        # the latest build and Ric-Rac replaces it without bumping the version,
+        # so an unknown hash is not rejected outright (temporary measure): it
+        # must pass the identity checks in installer-support.py, and the log
+        # prints the new hash so it can be reviewed and added here.
+        MODPACK_ARCH=x86_64
+        MODPACK_KNOWN_SHA256="304ea3f89a62a07105f33b321ca8057460a4e33a29786e2a4bf7fd1c917b896b"
         case "$(uname -m)" in
             arm64|aarch64)
-                MODPACK_URL="https://www.ric-rac.org/minecraft-modpack-server-installer/aarch64-unknown-linux-musl"
-                MODPACK_SHA256="dca894b3d60710df7b2bfac144e9bfec4552268a2765afb2e908cc19455d3da5"
+                MODPACK_ARCH=aarch64
+                MODPACK_KNOWN_SHA256="dca894b3d60710df7b2bfac144e9bfec4552268a2765afb2e908cc19455d3da5"
                 ;;
         esac
+        MODPACK_URL="https://www.ric-rac.org/minecraft-modpack-server-installer/${MODPACK_ARCH}-unknown-linux-musl"
 
         echo "Descargando instalador de modpacks (${MODPACK_PROVIDER})..."
         fetch -o /tmp/hex-minecraft-modpack-installer "${MODPACK_URL}"
         MODPACK_ACTUAL_SHA256=$(sha256sum /tmp/hex-minecraft-modpack-installer | awk '{print $1}')
-        if [ "${MODPACK_ACTUAL_SHA256}" != "${MODPACK_SHA256}" ]; then
-            rm -f /tmp/hex-minecraft-modpack-installer
-            echo "ERROR: el instalador de modpacks cambio o llego corrupto; no se ejecutara." >&2
-            exit 1
-        fi
+        case " ${MODPACK_KNOWN_SHA256} " in
+            *" ${MODPACK_ACTUAL_SHA256} "*) ;;
+            *)
+                if ! python3 "${MV_SUPPORT}" ricrac /tmp/hex-minecraft-modpack-installer "${MODPACK_ARCH}" >/dev/null; then
+                    rm -f /tmp/hex-minecraft-modpack-installer
+                    echo "ERROR: el instalador de modpacks no supero la verificacion de integridad; no se ejecutara. Contacta con soporte." >&2
+                    exit 1
+                fi
+                # The fingerprint is for support; customers only need to know
+                # the installer changed and was checked.
+                echo "Aviso: el instalador de modpacks se actualizo y paso la verificacion (huella $(printf '%s' "${MODPACK_ACTUAL_SHA256}" | cut -c1-12), ${MODPACK_ARCH})."
+                ;;
+        esac
         chmod +x /tmp/hex-minecraft-modpack-installer
 
         if ! /tmp/hex-minecraft-modpack-installer \
@@ -729,7 +763,7 @@ if [ "${SOFTWARE}" = "none" ]; then
             --modpack-version-id "${MODPACK_VERSION_ID}" \
             --directory "${INSTALL_ROOT}"; then
             rm -f /tmp/hex-minecraft-modpack-installer
-            echo "ERROR: el instalador externo no pudo preparar el modpack." >&2
+            echo "ERROR: no se pudo instalar el modpack. Revisa los mensajes anteriores; si se repite, contacta con soporte." >&2
             exit 1
         fi
 
@@ -740,9 +774,9 @@ if [ "${SOFTWARE}" = "none" ]; then
             if [ -n "${DETECTED_MC_VERSION}" ]; then
                 MODPACK_MINECRAFT_VERSION="${DETECTED_MC_VERSION}"
                 VERSION="${DETECTED_MC_VERSION}"
-                echo "Version de Minecraft detectada en el serverpack: ${DETECTED_MC_VERSION}"
+                echo "Version de Minecraft del modpack: ${DETECTED_MC_VERSION}"
             else
-                echo "AVISO: el serverpack no publica una version de Minecraft detectable; Java no se cambiara automaticamente." >&2
+                echo "Aviso: el modpack no indica su version de Minecraft; puede que tengas que elegir la version de Java a mano." >&2
             fi
         fi
 
@@ -760,9 +794,9 @@ if [ "${SOFTWARE}" = "none" ]; then
         MODPACK_LOADER=$(detect_modpack_loader || true)
         if [ -n "${MODPACK_LOADER}" ]; then
             echo "${MODPACK_LOADER}" > .multiversion-software
-            echo "Loader detectado en el serverpack: ${MODPACK_LOADER}"
+            echo "Loader del modpack: ${MODPACK_LOADER}"
         else
-            echo "AVISO: no se pudo identificar el loader del serverpack; se detectara al arrancar." >&2
+            echo "Aviso: no se pudo identificar el loader del modpack; se detectara al iniciar el servidor." >&2
         fi
 
         if [ "${MODPACK_MINECRAFT_VERSION}" != "modpack" ]; then
@@ -802,13 +836,13 @@ if [ "${SOFTWARE}" = "none" ]; then
         esac
         [ -f server.properties ] || touch server.properties
         finish_install
-        echo "Instalacion del modpack completada. El egg detectara el loader al arrancar."
+        echo "Instalacion del modpack completada."
         exit 0
     fi
 
     finish_install
-    echo "Borrado completado. El software esta configurado como none; no se descargara nada."
-    echo "Usa tu modulo instalador para colocar los archivos del servidor."
+    echo "Servidor vaciado. No hay ningun software configurado para instalar."
+    echo "Elige una version o un modpack desde el panel para instalarlo."
     exit 0
 fi
 
@@ -822,8 +856,8 @@ fi
 require_data() {
     if [ -z "$1" ]; then
         echo "ERROR: $2" >&2
-        echo "La API del proyecto no respondio. Reintenta en unos minutos; si sigue" >&2
-        echo "fallando, elige otro software o instala una version concreta." >&2
+        echo "El servicio de descargas de ese software no respondio. Reintenta en unos" >&2
+        echo "minutos; si sigue fallando, elige otra version o contacta con soporte." >&2
         exit 1
     fi
 }
@@ -847,17 +881,17 @@ verify_sha() {
     esac
 
     if [ -z "${ACTUAL}" ]; then
-        echo "Aviso: no se pudo calcular el hash, se omite la comprobacion."
+        echo "Aviso: no se pudo verificar la integridad de la descarga; se continua sin verificar."
         return 0
     fi
 
     if [ "${ACTUAL}" != "${EXPECTED}" ]; then
-        echo "ERROR: la descarga esta corrupta, el hash no coincide con el publicado." >&2
+        echo "ERROR: la descarga llego danada (fallo la verificacion de integridad). Reintenta la instalacion." >&2
         rm -f "${FILE}"
         exit 1
     fi
 
-    echo "Integridad de la descarga verificada (${ALGO})."
+    echo "Descarga verificada."
 }
 
 # Java feature version needed to run a project's installer. For Forge, NeoForge
@@ -906,8 +940,7 @@ ensure_java() {
     fi
 
     if ! command -v apk >/dev/null 2>&1; then
-        echo "ERROR: ${SOFTWARE} necesita Java para ejecutar su instalador, y este" >&2
-        echo "contenedor de instalacion no lo trae ni permite instalarlo." >&2
+        echo "ERROR: no se pudo preparar Java para instalar ${SOFTWARE}. Contacta con soporte." >&2
         exit 1
     fi
 
@@ -929,19 +962,18 @@ ensure_java() {
         esac
     fi
 
-    echo "Instalando temporalmente Java (${KIND}) para el instalador de ${SOFTWARE}..."
+    echo "Preparando Java para instalar ${SOFTWARE}..."
     for PKG in ${CANDIDATES}; do
         if apk add --no-cache "${PKG}" >/dev/null 2>&1; then
             INSTALLER_JAVA=$(apk info -L "${PKG}" 2>/dev/null | grep '/bin/java$' | head -1 || true)
             if [ -n "${INSTALLER_JAVA}" ] && [ -x "${INSTALLER_JAVA}" ]; then
-                echo "Java disponible para el instalador: $(${INSTALLER_JAVA} -version 2>&1 | head -1)"
+                echo "Java listo: $(${INSTALLER_JAVA} -version 2>&1 | head -1)"
                 return 0
             fi
         fi
     done
 
-    echo "ERROR: no se pudo instalar ningun Java (${KIND}) para el instalador." >&2
-    echo "Probados: ${CANDIDATES}" >&2
+    echo "ERROR: no se pudo preparar Java para instalar ${SOFTWARE}. Contacta con soporte." >&2
     exit 1
 }
 
@@ -963,7 +995,7 @@ run_modloader_installer() {
     # the whole classpath. The entrypoint finds it by itself, so there is
     # nothing left to arrange here.
     if find libraries -name unix_args.txt 2>/dev/null | grep -q .; then
-        echo "Instalacion completada. El servidor arranca desde su archivo de argumentos."
+        echo "Instalacion de ${SOFTWARE} completada."
         return 0
     fi
 
@@ -978,8 +1010,8 @@ run_modloader_installer() {
         fi
     done
 
-    echo "Aviso: el instalador no dejo ni archivo de argumentos ni un jar reconocible."
-    echo "Revisa la consola de instalacion antes de arrancar el servidor."
+    echo "Aviso: la instalacion de ${SOFTWARE} no dejo los archivos esperados."
+    echo "Revisa los mensajes anteriores; si el servidor no inicia, contacta con soporte."
 }
 
 # --- PaperMC family (paper, folia, velocity, waterfall) --------------------
@@ -1049,7 +1081,7 @@ install_spigot() {
     ensure_java "$(installer_java_for "${VERSION}")" jdk
 
     if ! command -v git >/dev/null 2>&1; then
-        echo "ERROR: BuildTools necesita git y este contenedor no lo tiene." >&2
+        echo "ERROR: no se pudo preparar la compilacion de Spigot. Contacta con soporte." >&2
         exit 1
     fi
     # BuildTools aborts on a repository it considers dirty unless identity is set.
@@ -1081,8 +1113,8 @@ install_spigot() {
         cd "${INSTALL_ROOT}"
         rm -rf "${BUILD_DIR}"
         echo "ERROR: BuildTools no pudo compilar Spigot ${REV}." >&2
-        echo "Causas habituales: version inexistente, poca RAM en el nodo, o" >&2
-        echo "que la version pedida necesite otra version de Java." >&2
+        echo "Causas habituales: la version no existe, falta memoria o la version" >&2
+        echo "necesita otra version de Java." >&2
         exit 1
     fi
 
@@ -1091,7 +1123,7 @@ install_spigot() {
     if [ -z "${RESULT}" ]; then
         cd "${INSTALL_ROOT}"
         rm -rf "${BUILD_DIR}"
-        echo "ERROR: BuildTools termino pero no dejo ningun spigot-*.jar." >&2
+        echo "ERROR: la compilacion de Spigot termino sin generar el servidor." >&2
         exit 1
     fi
 
@@ -1182,10 +1214,10 @@ install_quilt() {
     rm -f quilt-installer.jar
 
     if [ ! -f quilt-server-launch.jar ]; then
-        echo "ERROR: el instalador no genero quilt-server-launch.jar." >&2
+        echo "ERROR: la instalacion de Quilt no genero el archivo de inicio." >&2
         exit 1
     fi
-    echo "Instalacion completada. El servidor arranca desde quilt-server-launch.jar."
+    echo "Instalacion de Quilt completada."
 }
 
 # --- Forge -----------------------------------------------------------------
@@ -1324,9 +1356,8 @@ github_releases() {
     RELEASES=$(fetch_meta "https://api.github.com/repos/$1/releases?per_page=100" 2>/dev/null || true)
 
     if [ -z "${RELEASES}" ] || [ "$(echo "${RELEASES}" | jq -r 'type' 2>/dev/null)" != "array" ]; then
-        echo "ERROR: no se pudo consultar las versiones de ${SOFTWARE} en GitHub." >&2
-        echo "Causa habitual: el nodo agoto el limite de 60 consultas por hora que" >&2
-        echo "GitHub aplica por IP. Reintenta en unos minutos." >&2
+        echo "ERROR: no se pudo consultar las versiones de ${SOFTWARE}." >&2
+        echo "El servicio de descargas limita las consultas por hora. Reintenta en unos minutos." >&2
         exit 1
     fi
 }
@@ -1482,7 +1513,7 @@ install_pufferfish() {
         # 1.21.4 lives in the Pufferfish-1.21 job.
         JOB="Pufferfish-$(echo "${VERSION}" | cut -d. -f1,2)"
     fi
-    echo "Job de Pufferfish: ${JOB}"
+    echo "Rama de Pufferfish: ${JOB}"
 
     ART=$(fetch_meta "https://ci.pufferfish.host/job/${JOB}/lastSuccessfulBuild/api/json?tree=artifacts%5BrelativePath%5D" 2>/dev/null \
         | jq -r '.artifacts[0].relativePath // empty')
@@ -1611,22 +1642,22 @@ install_mcjars_build() {
     MCJARS_ID="$1"
     MCJARS_SAVED="${2:-}"
     case "${MCJARS_ID}" in
-        ''|*[!0-9]*) echo "ERROR: build de mcjars no valida." >&2; return 1 ;;
+        ''|*[!0-9]*) echo "ERROR: la build configurada no es valida. Contacta con soporte." >&2; return 1 ;;
     esac
 
-    echo "Consultando en mcjars la build ${MCJARS_ID}..."
+    echo "Buscando la build ${MCJARS_ID}..."
     MCJARS_JSON=$(fetch_meta -X POST -H 'Content-Type: application/json' \
         -d "{\"id\":${MCJARS_ID}}" \
         "${MCJARS_URL}/api/v2/build" 2>/dev/null || true)
 
     if [ -z "${MCJARS_JSON}" ] || [ "$(printf '%s' "${MCJARS_JSON}" | jq -r '.success // false' 2>/dev/null)" != "true" ]; then
-        echo "Aviso: mcjars no respondio para la build ${MCJARS_ID}."
+        echo "Aviso: el servicio de descargas no respondio (build ${MCJARS_ID})."
         return 1
     fi
 
     MCJARS_TYPE=$(printf '%s' "${MCJARS_JSON}" | jq -r '.build.type // empty' | tr '[:upper:]' '[:lower:]')
     if [ -z "${MCJARS_TYPE}" ]; then
-        echo "Aviso: la build ${MCJARS_ID} ya no existe en mcjars."
+        echo "Aviso: la build ${MCJARS_ID} ya no esta disponible."
         return 1
     fi
 
@@ -1636,18 +1667,18 @@ install_mcjars_build() {
     # escribe la version con la misma regla que se usa aqui.
     MCJARS_RELEASE=$(printf '%s' "${MCJARS_JSON}" | jq -r '.build.versionId // .build.projectVersionId // empty')
     if [ "${MCJARS_SAVED}" = "saved" ] && { [ "${MCJARS_TYPE}" != "${SOFTWARE}" ] || [ "${MCJARS_RELEASE}" != "${VERSION}" ]; }; then
-        echo "La build guardada es ${MCJARS_TYPE} ${MCJARS_RELEASE} y se pidio ${SOFTWARE} ${VERSION}; se ignora."
+        echo "La build anterior (${MCJARS_TYPE} ${MCJARS_RELEASE}) no coincide con la configuracion actual; se instala ${SOFTWARE} ${VERSION}."
         MCJARS_STALE=1
         return 1
     fi
 
     printf '%s' "${MCJARS_JSON}" | python3 "${MV_SUPPORT}" recipe "${INSTALL_ROOT:-$PWD}" > /tmp/mcjars-steps.json || return 1
     if [ ! -s /tmp/mcjars-steps.json ]; then
-        echo "Aviso: la build ${MCJARS_ID} no trae instrucciones de instalacion."
+        echo "Aviso: la build ${MCJARS_ID} no se puede instalar automaticamente."
         return 1
     fi
 
-    echo "Instalando ${SOFTWARE} ${VERSION} desde mcjars (build $(printf '%s' "${MCJARS_JSON}" | jq -r '.build.name // empty'))."
+    echo "Instalando ${SOFTWARE} ${VERSION} (build $(printf '%s' "${MCJARS_JSON}" | jq -r '.build.name // empty'))."
 
     # Los pasos se leen de un archivo y no de una tuberia: en una tuberia el
     # bucle corre en un subshell y el fallo de un paso no pararia nada.
@@ -1658,7 +1689,7 @@ install_mcjars_build() {
                 MCJARS_STEP_URL=$(printf '%s' "${MCJARS_STEP}" | jq -r '.url // empty')
                 MCJARS_STEP_FILE=$(printf '%s' "${MCJARS_STEP}" | jq -r '.file // empty')
                 if [ -z "${MCJARS_STEP_URL}" ] || ! mcjars_safe_path "${MCJARS_STEP_FILE}"; then
-                    echo "ERROR: paso de descarga no valido en la receta de mcjars." >&2
+                    echo "ERROR: los datos de instalacion de esta build no son validos. Contacta con soporte." >&2
                     return 1
                 fi
                 mkdir -p "$(dirname "${MCJARS_STEP_FILE}")" || return 1
@@ -1683,7 +1714,7 @@ install_mcjars_build() {
                 mcjars_safe_path "${MCJARS_STEP_DIR}" || return 1
                 rm -rf -- "${MCJARS_STEP_DIR}" || return 1
                 ;;
-            *) echo "ERROR: paso de mcjars no soportado." >&2; return 1 ;;
+            *) echo "ERROR: los datos de instalacion de esta build no son validos. Contacta con soporte." >&2; return 1 ;;
         esac
     done < /tmp/mcjars-steps.json
 
@@ -1700,7 +1731,7 @@ install_mcjars_build() {
 
     VERSION=$(printf '%s' "${MCJARS_JSON}" | jq -r '.build.versionId // .build.projectVersionId // empty')
     [ -n "${VERSION}" ] || return 1
-    echo "Instalacion desde mcjars completada."
+    echo "Descarga completada."
     return 0
 }
 
@@ -1733,9 +1764,9 @@ if [ -n "${HEXMINECRAFTVERSION_BUILD:-}" ] && [ "${MODPACK_REQUEST}" = "0" ]; th
     elif [ "${MCJARS_STALE}" = "1" ]; then
         # Nothing was downloaded yet: the mismatch is detected before the
         # recipe runs, so the regular installers start from a clean stage.
-        echo "Se instala ${SOFTWARE} ${VERSION} con el instalador del egg."
+        :
     else
-        echo "ERROR: no se pudo reproducir la build guardada. Se conserva el servidor anterior." >&2
+        echo "ERROR: no se pudo descargar la version configurada. El servidor queda como estaba; reintenta en unos minutos." >&2
         exit 1
     fi
 fi
@@ -1767,11 +1798,8 @@ if [ "${MCJARS_INSTALLED}" = "0" ]; then
             if [ -n "${MCJARS_FALLBACK}" ] && install_mcjars_build "${MCJARS_FALLBACK}"; then
                 MCJARS_INSTALLED=1
             else
-                echo "ERROR: no se pudo instalar '${SOFTWARE}'." >&2
-                echo "Ni este egg trae un instalador propio para el, ni mcjars pudo" >&2
-                echo "resolver una build para la version '${VERSION}'." >&2
-                echo "Revisa el software y la version del servidor en el panel de" >&2
-                echo "administracion." >&2
+                echo "ERROR: no se pudo instalar ${SOFTWARE} ${VERSION}: no hay una build disponible" >&2
+                echo "para esa version. Elige otra version o contacta con soporte." >&2
                 exit 1
             fi
             ;;
@@ -1790,7 +1818,7 @@ if [ "${MCJARS_INSTALLED}" = "0" ]; then
         forge|neoforge|quilt) ;;
         *)
             if [ ! -s "${JARFILE}" ]; then
-                echo "ERROR: ${JARFILE} no existe o quedo vacio tras la descarga." >&2
+                echo "ERROR: la descarga de ${JARFILE} quedo vacia. Reintenta la instalacion." >&2
                 exit 1
             fi
             echo "Se descargaron $(du -h "${JARFILE}" | cut -f1) en ${JARFILE}"

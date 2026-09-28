@@ -14,7 +14,7 @@ cd /home/container || exit 1
 
 # A interrupted promotion must never launch a mixture of old and new files.
 if [ -e .multiversion-install ] || [ -L .multiversion-install ]; then
-    echo "ERROR: hay una instalacion pendiente de recuperacion. Reinstala desde el panel para recuperar antes de arrancar." >&2
+    echo "ERROR: hay una instalacion sin terminar y el servidor no puede iniciar. Contacta con soporte." >&2
     exit 1
 fi
 
@@ -175,8 +175,8 @@ JAVA_RAW=$(java -version 2>&1 | head -1 | cut -d'"' -f2)
 JAVA_MAJOR=$(echo "${JAVA_RAW}" | sed -e 's/^1\.//' -e 's/[.+-].*//')
 [ -z "${JAVA_MAJOR}" ] && JAVA_MAJOR=0
 
-log_info "Java ${JAVA_RAW} (version ${JAVA_MAJOR}) | Zona horaria ${TZ} | IP ${INTERNAL_IP}"
-log_info "Egg Multiversion v${MULTIVERSION_VERSION} | imagen ${MV_BUILD_DATE:-desconocida} ${MV_BUILD_REF:+(${MV_BUILD_REF})}"
+log_info "Java ${JAVA_RAW} (version ${JAVA_MAJOR})"
+log_info "Multiversion v${MULTIVERSION_VERSION} | imagen ${MV_BUILD_DATE:-desconocida} ${MV_BUILD_REF:+(${MV_BUILD_REF})}"
 
 # HTTP client defaults. Fill v3 rejects requests without a descriptive
 # User-Agent, so every curl call in this script goes through these.
@@ -1042,12 +1042,12 @@ verify_checksum() {
     esac
 
     if [ -z "${actual}" ]; then
-        log_warn "No se pudo calcular el hash de la descarga, se omite la comprobacion"
+        log_warn "No se pudo verificar la integridad de la descarga; se continua sin verificar"
         return 0
     fi
 
     if [ "${actual}" != "${expected}" ]; then
-        log_error "La descarga esta corrupta: el hash no coincide con el publicado."
+        log_error "La descarga llego danada (fallo la verificacion de integridad)."
         log_error "Se conserva la version anterior."
         return 1
     fi
@@ -1423,9 +1423,8 @@ run_auto_update() {
             if marker_matches_type "${marker}"; then
                 project="${marker}"
             else
-                log_warn "El software instalado ahora es '${SERVER_TYPE}', pero el egg registro '${marker}'."
-                log_warn "Seguramente se cambio desde el gestor de versiones. No se actualizara nada."
-                log_warn "Si quieres actualizaciones automaticas, elige el software a mano en 'Que actualizar'."
+                log_warn "El software instalado ahora es '${SERVER_TYPE}' (antes '${marker}'); no se actualizara nada."
+                log_warn "Para cambiar de version usa la pestana Versiones del panel."
                 return 0
             fi
         else
@@ -1442,7 +1441,7 @@ run_auto_update() {
 
     if [ -z "${project}" ] || [ "${project}" = "none" ]; then
         log_warn "La actualizacion automatica esta activada pero no se pudo determinar que software actualizar."
-        log_warn "Elige uno en 'Que actualizar', o reinstala desde el panel para cambiar de version."
+        log_warn "Para cambiar de version usa la pestana Versiones del panel."
         return 0
     fi
 
@@ -1463,14 +1462,14 @@ run_auto_update() {
         bungeecord)
             update_bungeecord ;;
         spigot)
-            log_warn "Spigot no se puede actualizar solo: hay que recompilarlo con BuildTools."
-            log_warn "Reinstala desde el panel para cambiar de version." ;;
+            log_warn "Spigot no se puede actualizar solo: hay que compilarlo de nuevo."
+            log_warn "Para cambiar de version usa la pestana Versiones del panel." ;;
         sponge|nanolimbo)
-            log_warn "'${project}' no tiene actualizacion automatica en este egg."
-            log_warn "Reinstala desde el panel para pasar a una version nueva." ;;
+            log_warn "'${project}' no tiene actualizacion automatica."
+            log_warn "Para cambiar de version usa la pestana Versiones del panel." ;;
         mohist|arclight|fabric|quilt|forge|neoforge)
             log_warn "'${project}' no se puede actualizar solo: hay que regenerar sus librerias."
-            log_warn "Reinstala desde el panel para cambiar de version." ;;
+            log_warn "Para cambiar de version usa la pestana Versiones del panel." ;;
         *)
             log_warn "Proyecto de actualizacion desconocido: '${project}'. Se omite." ;;
     esac
@@ -1683,8 +1682,8 @@ ensure_args_jar() {
         fi
     done
 
-    log_warn "El args file pide '${wanted}' y no esta en la carpeta del servidor."
-    log_warn "Reinstala el servidor desde el panel si no arranca."
+    log_warn "El archivo de argumentos pide '${wanted}' y no esta en la carpeta del servidor."
+    log_warn "Si el servidor no inicia, vuelve a instalar la version desde la pestana Versiones del panel."
     return 0
 }
 
@@ -1694,7 +1693,7 @@ validate() {
     # The launch target must actually exist.
     if [ -n "${ARGS_FILE}" ]; then
         if [ ! -f "${ARGS_FILE}" ]; then
-            log_error "Falta el archivo de argumentos '${ARGS_FILE}'. Reinstala el servidor desde el panel."
+            log_error "Falta el archivo de argumentos '${ARGS_FILE}'. Vuelve a instalar la version desde la pestana Versiones del panel."
             return 1
         fi
     elif [ ! -f "${SERVER_JARFILE}" ]; then

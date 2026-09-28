@@ -296,7 +296,7 @@ Queda un caso que no se puede detectar: si tu gestor de versiones instala un sof
 Cada arranque imprime la versión del egg y la fecha de build de la imagen:
 
 ```
-[i] Egg Multiversion v1.0.0 | imagen 2026-08-03 01:34 UTC (20260803-a1b2c3d)
+[i] Multiversion v1.0.0 | imagen 2026-08-03 01:34 UTC (20260803-a1b2c3d)
 ```
 
 Hace falta porque **Wings cachea las imágenes**: un servidor puede estar corriendo código de hace semanas aunque hayas publicado una versión nueva. Sin este dato, un ticket es indiagnosticable.
