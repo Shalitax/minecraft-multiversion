@@ -523,11 +523,6 @@ if [ -n "${MODPACK_REQUEST_B64}" ]; then
             *) echo "ERROR: proveedor de modpacks no permitido." >&2; exit 1 ;;
         esac
 
-        case "${MODPACK_MODE}" in
-            preserve) WIPE_ON_INSTALL=0 ;;
-            wipe)     WIPE_ON_INSTALL=1 ;;
-        esac
-
         EULA="${MODPACK_EULA}"
         VERSION="${MODPACK_MINECRAFT_VERSION}"
         MODPACK_REQUEST=1
@@ -538,19 +533,13 @@ fi
 
 
 # ---------------------------------------------------------------------------
-# Optional wipe
+# Wipe
 #
 # Pterodactyl runs this script both when the server is created and when the
-# customer hits "Reinstall". On creation /mnt/server is empty, so this only
-# ever has an effect on a reinstall.
+# customer hits "Reinstall". Both always start from an empty server: periodic
+# backups cover the data. The only exception is a modpack request that asked
+# to keep the world, which is a choice the customer made in the modpack module.
 # ---------------------------------------------------------------------------
-if [ "${SOFTWARE}" = "none" ] && [ "${MODPACK_REQUEST}" = "0" ]; then
-    case "$(echo "${WIPE_ON_INSTALL:-1}" | tr '[:upper:]' '[:lower:]')" in
-        0|false|no|desactivado)
-            echo "Sin solicitud nueva y borrado desactivado: se conservan los archivos."
-            exit 0 ;;
-    esac
-fi
 case "${JARFILE}" in
     ''|.jar|*[!A-Za-z0-9._-]*|-*) echo "ERROR: nombre de JAR no valido." >&2; exit 1 ;;
     *.jar) ;;
@@ -560,10 +549,10 @@ if [ "${MODPACK_REQUEST}" = "1" ] && [ "${SOFTWARE}" != "none" ]; then
     echo "ERROR: la solicitud de modpack requiere SERVER_SOFTWARE=none." >&2
     exit 1
 fi
-case "$(echo "${WIPE_ON_INSTALL:-1}" | tr '[:upper:]' '[:lower:]')" in
-    0|false|no|desactivado) MV_PRESERVE=preserve ;;
-    *) MV_PRESERVE=wipe ;;
-esac
+MV_PRESERVE=wipe
+if [ "${MODPACK_REQUEST}" = "1" ] && [ "${MODPACK_MODE}" = "preserve" ]; then
+    MV_PRESERVE=preserve
+fi
 echo "Preparando instalacion aislada; el servidor anterior se conserva hasta confirmar."
 INSTALL_ROOT=$(python3 "${MV_SUPPORT}" prepare "${MV_SERVER_ROOT}" "${MV_PRESERVE}")
 cd "${INSTALL_ROOT}"
@@ -571,45 +560,34 @@ cd "${INSTALL_ROOT}"
 if [ -f "${MV_SERVER_ROOT}/.multiversion-consumed-nonce" ] && [ ! -L "${MV_SERVER_ROOT}/.multiversion-consumed-nonce" ]; then
     cp "${MV_SERVER_ROOT}/.multiversion-consumed-nonce" .multiversion-consumed-nonce
 fi
-case "$(echo "${WIPE_ON_INSTALL:-1}" | tr '[:upper:]' '[:lower:]')" in
-    0|false|no|desactivado)
-        echo "Reinstalacion sin borrado: se conservan los archivos existentes."
+if [ "${MV_PRESERVE}" = "preserve" ]; then
+    echo "Modpack con datos conservados: se limpia solo el runtime anterior; mundos, plugins y configuraciones se conservan."
 
-        if [ "${MV_PRESERVE}" = "preserve" ]; then
-            echo "Limpiando solo el runtime anterior; mundos, plugins y configuraciones compartidas se conservan."
+    # Old loader trees win over a newly downloaded plain jar in the
+    # entrypoint detection order. Regenerating these files is required
+    # for a real software switch, while user data lives elsewhere.
+    rm -rf libraries versions .fabric .quilt .buildtools
+    rm -f "${JARFILE}" server.jar fabric-server-launch.jar quilt-server-launch.jar
+    rm -f forge-*.jar neoforge-*.jar unix_args.txt run.sh run.bat user_jvm_args.txt
+    rm -f .multiversion-software .multiversion-version .multiversion-update .multiversion-optimized
+    rm -f .hexminecraftversion-installed.json
+    rm -f .hexminecraftmodpacks-installed.json
 
-            # Old loader trees win over a newly downloaded plain jar in the
-            # entrypoint detection order. Regenerating these files is required
-            # for a real software switch, while user data lives elsewhere.
-            rm -rf libraries versions .fabric .quilt .buildtools
-            rm -f "${JARFILE}" server.jar fabric-server-launch.jar quilt-server-launch.jar
-            rm -f forge-*.jar neoforge-*.jar unix_args.txt run.sh run.bat user_jvm_args.txt
-            rm -f .multiversion-software .multiversion-version .multiversion-update .multiversion-optimized
-            rm -f .hexminecraftversion-installed.json
-            rm -f .hexminecraftmodpacks-installed.json
+    # The log of the runtime that is being replaced outlives it here,
+    # and the Hex modules fall back to logs/latest.log when no marker
+    # is present. Left in place it is not a missing source, it is a
+    # lying one: a Paper log makes the plugin module offer Bukkit
+    # plugins on a server that just became a Forge modpack. Keep the
+    # contents for support, but out of the name detection looks at.
+    if [ -f logs/latest.log ]; then
+        mv -f logs/latest.log logs/previous-runtime.log 2>/dev/null || rm -f logs/latest.log
+    fi
 
-            # The log of the runtime that is being replaced outlives it here,
-            # and the Hex modules fall back to logs/latest.log when no marker
-            # is present. Left in place it is not a missing source, it is a
-            # lying one: a Paper log makes the plugin module offer Bukkit
-            # plugins on a server that just became a Forge modpack. Keep the
-            # contents for support, but out of the name detection looks at.
-            if [ -f logs/latest.log ]; then
-                mv -f logs/latest.log logs/previous-runtime.log 2>/dev/null || rm -f logs/latest.log
-            fi
-
-            # A modpack update must not leave removed mods beside the new pack.
-            # Worlds, plugins and configuration files remain available in the
-            # preserve mode, matching the behaviour of the reference installer.
-            if [ "${MODPACK_REQUEST}" = "1" ]; then
-                rm -rf mods coremods .fabric .quilt
-            fi
-        fi
-        ;;
-    *)
-        echo "Instalacion limpia preparada; los datos anteriores se retiraran solo al confirmar."
-        ;;
-esac
+    # A modpack update must not leave removed mods beside the new pack.
+    rm -rf mods coremods
+else
+    echo "Instalacion limpia preparada; los datos anteriores se retiraran solo al confirmar."
+fi
 
 UA="pterodactyl-mc-multiversion/1.0 (+https://hexservers.com)"
 
@@ -1130,7 +1108,7 @@ install_vanilla() {
 
     # Fetched once and reused: three separate calls for the same file only
     # multiplied the chances of one of them failing.
-    MANIFEST_JSON=$(fetch_meta "${MANIFEST}")
+    MANIFEST_JSON=$(fetch_meta "${MANIFEST}" || true)
     require_data "${MANIFEST_JSON}" "no se pudo contactar con el servidor de Mojang."
 
     if [ "${VERSION}" = "latest" ] || [ -z "${VERSION}" ]; then
@@ -1143,7 +1121,7 @@ install_vanilla() {
     VERSION_URL=$(echo "${MANIFEST_JSON}" | jq -r --arg v "${VERSION}" '.versions[] | select(.id == $v) | .url')
     require_data "${VERSION_URL}" "no existe la version de Vanilla ${VERSION}."
 
-    META=$(fetch_meta "${VERSION_URL}")
+    META=$(fetch_meta "${VERSION_URL}" || true)
     DOWNLOAD_URL=$(echo "${META}" | jq -r '.downloads.server.url // empty')
     # Mojang publishes sha1 rather than sha256.
     SHA=$(echo "${META}" | jq -r '.downloads.server.sha1 // empty')
@@ -1185,7 +1163,7 @@ install_quilt() {
     fi
 
     # One request, both fields: the URL and the hash that validates it.
-    IMETA=$(fetch_meta "https://meta.quiltmc.org/v3/versions/installer")
+    IMETA=$(fetch_meta "https://meta.quiltmc.org/v3/versions/installer" || true)
     IURL=$(echo "${IMETA}" | jq -r '.[0].url // empty')
     ISHA=$(echo "${IMETA}" | jq -r '.[0].hashes.sha1 // empty')
     require_data "${IURL}" "no se pudo determinar el instalador de Quilt."
@@ -1214,7 +1192,7 @@ install_quilt() {
 install_forge() {
     ensure_java "$(installer_java_for "${VERSION}")"
 
-    PROMOS=$(fetch_meta "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json")
+    PROMOS=$(fetch_meta "https://files.minecraftforge.net/net/minecraftforge/forge/promotions_slim.json" || true)
     require_data "${PROMOS}" "no se pudo consultar las versiones de Forge."
 
     if [ "${VERSION}" = "latest" ] || [ -z "${VERSION}" ]; then
@@ -1280,7 +1258,7 @@ neoforge_minecraft_version() {
 install_neoforge() {
     ensure_java "$(installer_java_for "${VERSION}")"
 
-    XML=$(fetch_meta "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml")
+    XML=$(fetch_meta "https://maven.neoforged.net/releases/net/neoforged/neoforge/maven-metadata.xml" || true)
     require_data "${XML}" "no se pudo consultar las versiones de NeoForge."
 
     ALL=$(echo "${XML}" | grep -oE '<version>[^<]+</version>' | sed -e 's|<version>||' -e 's|</version>||')
@@ -1375,7 +1353,7 @@ install_leaf() {
     require_data "${BUILD}" "Leaf no publica builds para la version ${VERSION}."
 
     # One request, both fields: the file name for the URL and its hash.
-    META=$(fetch_meta "https://api.leafmc.one/v2/projects/leaf/versions/${VERSION}/builds/${BUILD}")
+    META=$(fetch_meta "https://api.leafmc.one/v2/projects/leaf/versions/${VERSION}/builds/${BUILD}" || true)
     NAME=$(echo "${META}" | jq -r '.downloads.primary.name // empty')
     SHA=$(echo "${META}" | jq -r '.downloads.primary.sha256 // empty')
     require_data "${NAME}" "no se pudo resolver la descarga de Leaf ${VERSION}."
@@ -1444,7 +1422,7 @@ install_nanolimbo() {
 install_sponge() {
     API="https://dl-api.spongepowered.org/v2/groups/org.spongepowered/artifacts/spongevanilla"
 
-    LIST=$(fetch_meta "${API}/versions?offset=0&limit=100")
+    LIST=$(fetch_meta "${API}/versions?offset=0&limit=100" || true)
     require_data "${LIST}" "no se pudo consultar las versiones de Sponge."
 
     if [ "${VERSION}" = "latest" ] || [ -z "${VERSION}" ]; then
@@ -1475,7 +1453,7 @@ install_sponge() {
 
     # The "universal" classifier is the runnable server jar; the rest are
     # sources and internal modules.
-    DETAIL=$(fetch_meta "${API}/versions/${SPONGE_VER}")
+    DETAIL=$(fetch_meta "${API}/versions/${SPONGE_VER}" || true)
     RESULT=$(echo "${DETAIL}" | jq -r '
         [ .assets[] | select(.classifier == "universal" and .extension == "jar") ][0]
         | if . == null then empty else "\(.downloadUrl) \(.sha1 // "")" end')
@@ -1609,6 +1587,7 @@ install_arclight() {
 # existen: no dependen de un tercero, y son la red si mcjars no responde.
 MCJARS_URL="${MCJARS_URL:-https://versions.mcjars.app}"
 MCJARS_INSTALLED=0
+MCJARS_STALE=0
 MCJARS_BUILD_ID=""
 MCJARS_BUILD_NAME=""
 MCJARS_BUILD_JAVA=""
@@ -1621,8 +1600,14 @@ mcjars_safe_path() {
 
 # Ejecuta los pasos de instalacion que mcjars publica para una build concreta.
 # Devuelve 1 sin ruido si no puede: quien llama decide si hay alternativa.
+#
+#   install_mcjars_build <build id> [saved]
+#
+# "saved" marks the build stored by the versions module, which must still match
+# SERVER_SOFTWARE and SERVER_VERSION to be reproduced.
 install_mcjars_build() {
     MCJARS_ID="$1"
+    MCJARS_SAVED="${2:-}"
     case "${MCJARS_ID}" in
         ''|*[!0-9]*) echo "ERROR: build de mcjars no valida." >&2; return 1 ;;
     esac
@@ -1643,12 +1628,14 @@ install_mcjars_build() {
         return 1
     fi
 
-    # SERVER_SOFTWARE ya no es visible para el cliente, pero un administrador
-    # si puede cambiarla desde el panel. Una eleccion explicita manda sobre la
-    # build guardada: si no, el servidor volveria a lo anterior sin que nadie
-    # entienda por que.
-    if [ "${MCJARS_TYPE}" != "${SOFTWARE}" ]; then
-        echo "La build guardada es de ${MCJARS_TYPE} y se pidio ${SOFTWARE}; se ignora."
+    # SERVER_SOFTWARE y SERVER_VERSION los puede cambiar un administrador desde
+    # el panel. Una eleccion explicita manda sobre la build guardada: si no, el
+    # servidor volveria a lo anterior sin que nadie entienda por que. El modulo
+    # escribe la version con la misma regla que se usa aqui.
+    MCJARS_RELEASE=$(printf '%s' "${MCJARS_JSON}" | jq -r '.build.versionId // .build.projectVersionId // empty')
+    if [ "${MCJARS_SAVED}" = "saved" ] && { [ "${MCJARS_TYPE}" != "${SOFTWARE}" ] || [ "${MCJARS_RELEASE}" != "${VERSION}" ]; }; then
+        echo "La build guardada es ${MCJARS_TYPE} ${MCJARS_RELEASE} y se pidio ${SOFTWARE} ${VERSION}; se ignora."
+        MCJARS_STALE=1
         return 1
     fi
 
@@ -1739,8 +1726,12 @@ mcjars_latest_build() {
 # atendiendo. El modulo la vacia al instalar una version, justamente para que la
 # build que deja al lado no compita con ella.
 if [ -n "${HEXMINECRAFTVERSION_BUILD:-}" ] && [ "${MODPACK_REQUEST}" = "0" ]; then
-    if install_mcjars_build "${HEXMINECRAFTVERSION_BUILD}"; then
+    if install_mcjars_build "${HEXMINECRAFTVERSION_BUILD}" saved; then
         MCJARS_INSTALLED=1
+    elif [ "${MCJARS_STALE}" = "1" ]; then
+        # Nothing was downloaded yet: the mismatch is detected before the
+        # recipe runs, so the regular installers start from a clean stage.
+        echo "Se instala ${SOFTWARE} ${VERSION} con el instalador del egg."
     else
         echo "ERROR: no se pudo reproducir la build guardada. Se conserva el servidor anterior." >&2
         exit 1

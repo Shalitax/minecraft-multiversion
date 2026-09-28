@@ -223,8 +223,7 @@ sin darse cuenta.
 
 El modo `preserve` del módulo conserva mundos, `plugins/`, `mods/` y configuraciones, pero elimina
 el runtime regenerable anterior (`libraries/`, launchers, JAR y args). Esto evita que el detector
-siga viendo Forge después de instalar Paper. El modo `wipe` conserva el comportamiento de borrado
-completo de `WIPE_ON_INSTALL=1`.
+siga viendo Forge después de instalar Paper. El modo `wipe` borra todo, igual que Reinstalar.
 
 #### El instalador de mcjars
 
@@ -291,7 +290,6 @@ Queda un caso que no se puede detectar: si tu gestor de versiones instala un sof
 | `ARCLIGHT_LOADER` | `forge` | Base de mods de Arclight: `forge`, `neoforge` o `fabric` |
 | `CLIENT_MODS_ACTION` | `Solo avisar` | `No revisar`, `Solo avisar`, `Mover a una carpeta aparte` |
 | `EULA` | `1` | Escribe `eula.txt` automáticamente para que el servidor arranque sin intervención |
-| `WIPE_ON_INSTALL` | `1` | Borra todos los archivos al reinstalar, dejando una instalación limpia |
 
 ### Trazabilidad y rollback
 
@@ -317,13 +315,17 @@ Las imágenes fijan `yq` a una versión y checksum concretos; no descargan `late
 
 Pterodactyl ejecuta el script de instalación tanto al **crear** el servidor como al pulsar **Reinstalar**. Al crearlo la carpeta está vacía, así que esto solo actúa en una reinstalación.
 
-Con `WIPE_ON_INSTALL=1` (default) se prepara un servidor limpio y los datos anteriores se retiran **solo despu?s de completar y verificar la instalaci?n**. Con `0` se copia el ?rbol actual a staging y se regenera el runtime, conservando mundos, plugins y configuraciones. Una actualizaci?n de modpack reemplaza sus mods para no dejar versiones retiradas.
+Reinstalar **siempre borra todo**: mundos, plugins, mods y configuraciones. Los datos se recuperan desde los respaldos periódicos, no desde el egg. Se prepara un servidor limpio y los datos anteriores se retiran **solo después de completar y verificar la instalación**; si la instalación falla, el servidor queda como estaba.
 
-Staging vive en `/mnt/server/.multiversion-install`, en el mismo filesystem. Necesita espacio para la copia y las descargas; no utiliza hardlinks. Si falla la preparaci?n se conserva el ?rbol activo. Durante la promoci?n, un diario permite recuperar los renombrados interrumpidos. Al volver a ejecutar Reinstalar se recupera primero y despu?s se procesa la solicitud. El entrypoint bloquea el arranque mientras exista esa operaci?n pendiente. No borres el directorio manualmente: puede contener la ?nica copia anterior.
+La única excepción es una solicitud de Hex Minecraft Modpacks con **Conservar datos**: ahí se copia el árbol actual a staging, se regenera el runtime y se conservan mundos, plugins y configuraciones. Los mods se reemplazan para no dejar versiones retiradas del modpack.
 
-Con `SERVER_SOFTWARE=none` y sin solicitud nueva, `WIPE_ON_INSTALL=1` elimina los datos anteriores y deja el servidor sin runtime; se instala de nuevo desde el modulo. Con `WIPE_ON_INSTALL=0` no modifica archivos. Un nonce de modpack consumido se conserva como marcador interno para evitar repetir una solicitud antigua. Tras el exito se elimina la copia temporal anterior; no sustituye los backups externos.
+Staging vive en `/mnt/server/.multiversion-install`, en el mismo filesystem. Necesita espacio para las descargas (y para la copia, en el caso del modpack que conserva datos); no utiliza hardlinks. Si falla la preparación se conserva el árbol activo. Durante la promoción, un diario permite recuperar los renombrados interrumpidos. Al volver a ejecutar Reinstalar se recupera primero y después se procesa la solicitud. El entrypoint bloquea el arranque mientras exista esa operación pendiente. No borres el directorio manualmente: puede contener la única copia anterior.
 
-Este flujo cubre el instalador del egg. Las instalaciones directas por la API de Wings que ejecuta Minecraft Versions mantienen su implementaci?n actual.
+Con `SERVER_SOFTWARE=none` y sin solicitud nueva, Reinstalar deja el servidor vacío, sin runtime; se instala de nuevo desde el módulo. Un nonce de modpack consumido se conserva como marcador interno para evitar repetir una solicitud antigua.
+
+Si el servidor tiene una build guardada por Hex Minecraft Versions (`HEXMINECRAFTVERSION_BUILD`) pero `SERVER_SOFTWARE` o `SERVER_VERSION` ya no coinciden con ella —porque un administrador los cambió—, se ignora la build y se instala lo que dicen las variables con el instalador del egg.
+
+Este flujo cubre el instalador del egg. Las instalaciones directas por la API de Wings que ejecuta Minecraft Versions mantienen su implementación actual.
 
 ### EULA
 
@@ -443,7 +445,7 @@ Fuentes: [PaperMC Downloads API](https://docs.papermc.io/misc/downloads-api/) ·
 
 ## Archivos necesarios para produccion
 
-`installer-support.py` es parte del instalador de produccion, no un archivo de pruebas. `sync-egg.sh` lo incorpora dentro de `install.sh` y del JSON. Python se instala solo en el contenedor de instalacion; no se requiere subir el helper a los servidores de los clientes. `build-release.mjs` genera el egg de produccion con los digests publicados.
+`installer-support.py` es parte del instalador de produccion, no un archivo de pruebas. `sync-egg.sh` lo incorpora dentro de `install.sh` y del JSON. En el JSON, `install.sh` va comprimido (gzip + base64) detrás de un cargador corto: el panel guarda el script en una columna de 65.535 bytes y corta sin avisar lo que pase de ahí, lo que rompía todas las instalaciones con `line 1474: syntax error: unterminated quoted string`. `sync-egg.sh` falla si el resultado supera ese límite; los números de línea de los errores siguen siendo los de `install.sh`. Python se instala solo en el contenedor de instalacion; no se requiere subir el helper a los servidores de los clientes. `build-release.mjs` genera el egg de produccion con los digests publicados.
 
 El CI conserva las comprobaciones de sintaxis, ShellCheck, estructura del egg y sincronizacion del instalador. Los bancos de pruebas locales y los informes de auditoria se retiraron tras la validacion.
 
