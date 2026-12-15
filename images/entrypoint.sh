@@ -21,7 +21,7 @@ fi
 # Bumped by hand when this file changes in a way worth telling apart in a
 # support ticket. MV_BUILD_* are baked in by the Dockerfile at build time, so
 # a cached image can be identified even when the tag has not changed.
-MULTIVERSION_VERSION="1.6.0"
+MULTIVERSION_VERSION="1.7.0"
 
 # ---------------------------------------------------------------------------
 # Output helpers
@@ -86,7 +86,7 @@ log_ok()    { out "${C_OK}[+]${C_RESET} $*"; }
 # like [Áá] is matched byte by byte outside a UTF-8 locale and silently fails,
 # which is exactly the kind of bug that only shows up in production.
 normalize_value() {
-    echo "${1}" \
+    printf '%s\n' "${1}" \
         | sed -e 's/Á/A/g' -e 's/á/a/g' \
               -e 's/É/E/g' -e 's/é/e/g' \
               -e 's/Í/I/g' -e 's/í/i/g' \
@@ -171,16 +171,25 @@ SERVER_PORT=${SERVER_PORT:-25565}
 
 # Java feature version: strips the legacy "1." prefix (1.8 -> 8) and any
 # minor/patch component (17.0.9 -> 17).
-JAVA_RAW=$(java -version 2>&1 | head -1 | cut -d'"' -f2)
-JAVA_MAJOR=$(echo "${JAVA_RAW}" | sed -e 's/^1\.//' -e 's/[.+-].*//')
+JAVA_VERSION_OUTPUT=$(java -version 2>&1)
+JAVA_RAW=$(printf '%s\n' "${JAVA_VERSION_OUTPUT}" | head -1 | cut -d'"' -f2)
+JAVA_MAJOR=$(printf '%s' "${JAVA_RAW}" | sed -e 's/^1\.//' -e 's/[.+-].*//')
 [ -z "${JAVA_MAJOR}" ] && JAVA_MAJOR=0
+
+# Eclipse OpenJ9 (the IBM Semeru images) does not understand HotSpot-only
+# flags such as Aikar's G1 tuning set, ZGC or Shenandoah. Passing them either
+# aborts the JVM or prints a wall of warnings, so the flag builders skip them.
+IS_OPENJ9=0
+if printf '%s' "${JAVA_VERSION_OUTPUT}" | grep -qiE 'openj9|ibm j9'; then
+    IS_OPENJ9=1
+fi
 
 log_info "Java ${JAVA_RAW} (version ${JAVA_MAJOR})"
 log_info "Multiversion v${MULTIVERSION_VERSION} | imagen ${MV_BUILD_DATE:-desconocida} ${MV_BUILD_REF:+(${MV_BUILD_REF})}"
 
 # HTTP client defaults. Fill v3 rejects requests without a descriptive
 # User-Agent, so every curl call in this script goes through these.
-USER_AGENT=${UPDATE_USER_AGENT:-"pterodactyl-mc-multiversion/1.0 (+https://pterodactyl.io)"}
+USER_AGENT=${UPDATE_USER_AGENT:-"pterodactyl-mc-multiversion/1.0 (+https://hexservers.com)"}
 
 # Two profiles on purpose. Everything here runs BEFORE the server starts, so a
 # hung upstream API delays the customer's boot for as long as curl waits. A
@@ -219,6 +228,10 @@ sed_escape_replacement() {
 SERVER_TYPE=""
 IS_PROXY=0
 ARGS_FILE=""
+# Jar that -jar should launch. Normally SERVER_JARFILE, but Fabric and Quilt
+# installs made by their official installers keep a separate launcher jar
+# (server.jar is the plain vanilla jar in those layouts).
+LAUNCH_JAR=""
 
 # Finds libraries/<path>/<version>/unix_args.txt for Forge and NeoForge. Both
 # generate this file from 1.17 onwards and it holds the full classpath.
@@ -237,9 +250,12 @@ find_args_file() {
 }
 
 detect_server_type() {
+    ARGS_FILE=""
+    LAUNCH_JAR=""
+
     # Explicit override from the panel wins over detection.
     if ! is_auto "${SERVER_TYPE_OVERRIDE}"; then
-        SERVER_TYPE=$(echo "${SERVER_TYPE_OVERRIDE}" | tr '[:upper:]' '[:lower:]')
+        SERVER_TYPE=$(printf '%s' "${SERVER_TYPE_OVERRIDE}" | tr '[:upper:]' '[:lower:]')
         log_info "Tipo de servidor forzado desde el panel: '${SERVER_TYPE}'"
     elif [ -f "velocity.toml" ]; then
         SERVER_TYPE="velocity"
@@ -261,7 +277,7 @@ detect_server_type() {
         # config.yml only exist after the proxy has run once, so on a brand-new
         # server detection would otherwise fall through to "vanilla" and launch
         # a proxy with 'nogui' as if it were a Minecraft server.
-        SERVER_TYPE=$(cat .multiversion-software)
+        SERVER_TYPE=$(tr -d '\r\n' < .multiversion-software)
         # Waterfall and BungeeCord share a type: identical on disk, same launch.
         [ "${SERVER_TYPE}" = "waterfall" ] && SERVER_TYPE="bungeecord"
     elif ARGS_FILE=$(find_args_file "libraries/net/neoforged/neoforge"); then
@@ -274,11 +290,20 @@ detect_server_type() {
         ARGS_FILE="unix_args.txt"
     elif [ -f "quilt-server-launch.jar" ]; then
         SERVER_TYPE="quilt"
+        LAUNCH_JAR="quilt-server-launch.jar"
     elif [ -f "fabric-server-launch.jar" ]; then
         SERVER_TYPE="fabric"
+        LAUNCH_JAR="fabric-server-launch.jar"
     elif ls forge-*-universal.jar >/dev/null 2>&1 || ls forge-*-shim.jar >/dev/null 2>&1; then
         # Pre-1.17 Forge: a single runnable jar, no args file.
         SERVER_TYPE="forge-legacy"
+    elif [ -f "${SERVER_JARFILE}" ] && unzip -p "${SERVER_JARFILE}" META-INF/MANIFEST.MF 2>/dev/null \
+        | grep -qE 'FabricInstaller|net\.fabricmc\.installer\.ServerLauncher'; then
+        # Fabric's server launcher downloaded by this egg is stored as
+        # SERVER_JARFILE (server.jar). Recognising it keeps Geyser on the
+        # Fabric variant and matches the installer marker.
+        SERVER_TYPE="fabric"
+        LAUNCH_JAR="${SERVER_JARFILE}"
     else
         SERVER_TYPE="vanilla"
     fi
@@ -297,6 +322,18 @@ detect_server_type() {
             neoforge) ARGS_FILE=$(find_args_file "libraries/net/neoforged/neoforge") || ARGS_FILE="" ;;
             forge)    ARGS_FILE=$(find_args_file "libraries/net/minecraftforge/forge") || ARGS_FILE="" ;;
         esac
+    fi
+
+    # A forced fabric/quilt type may still have its official launcher jar.
+    if [ -z "${ARGS_FILE}" ] && [ -z "${LAUNCH_JAR}" ]; then
+        case "${SERVER_TYPE}" in
+            quilt)  if [ -f "quilt-server-launch.jar" ]; then LAUNCH_JAR="quilt-server-launch.jar"; fi ;;
+            fabric) if [ -f "fabric-server-launch.jar" ]; then LAUNCH_JAR="fabric-server-launch.jar"; fi ;;
+        esac
+    fi
+
+    if [ -z "${ARGS_FILE}" ] && [ -z "${LAUNCH_JAR}" ]; then
+        LAUNCH_JAR="${SERVER_JARFILE}"
     fi
 }
 
@@ -396,7 +433,7 @@ accept_eula() {
 
 OPTIMIZE_MARKER=".multiversion-optimized"
 # Bump when the preset below changes, so existing servers pick up the new values.
-OPTIMIZE_PRESET_VERSION="1"
+OPTIMIZE_PRESET_VERSION="2"
 
 # Sets a YAML key only when it already exists. yq would happily create it, but
 # inventing keys in a config the server did not write is how you end up with
@@ -426,8 +463,20 @@ optimize_configs() {
         *) log_info "Configuracion optimizada: no aplica a '${SERVER_TYPE}', se omite"; return 0 ;;
     esac
 
-    if [ -f "${OPTIMIZE_MARKER}" ] && [ "$(cat "${OPTIMIZE_MARKER}")" = "${OPTIMIZE_PRESET_VERSION}" ]; then
-        return 0
+    if [ -f "${OPTIMIZE_MARKER}" ]; then
+        local marker_value
+        marker_value=$(tr -d '\r\n' < "${OPTIMIZE_MARKER}")
+        [ "${marker_value}" = "${OPTIMIZE_PRESET_VERSION}" ] && return 0
+        # Preset 1 was really applied when bukkit.yml/spigot.yml exist (or when
+        # this is not a Paper 26.4+ server with only the merged configs). Those
+        # files belong to the customer now: do not overwrite them just to add
+        # the new keys. Preset 1 written on a fresh Paper 26.4 server by the old
+        # bug left no bukkit/spigot and did not tune anything, so that case is
+        # re-evaluated and upgraded to preset 2.
+        if [ "${marker_value}" = "1" ] \
+            && { [ -f bukkit.yml ] || [ -f spigot.yml ] || [ ! -f config/paper-world-defaults.yml ]; }; then
+            return 0
+        fi
     fi
 
     # Pure Vanilla and Sponge both detect as "vanilla" exactly like every Paper
@@ -442,15 +491,26 @@ optimize_configs() {
         return 0
     fi
 
-    # These files only exist after the server has booted at least once.
-    if [ ! -f bukkit.yml ] && [ ! -f spigot.yml ]; then
+    # Paper 26.4 merged bukkit.yml and spigot.yml into paper-global.yml and
+    # paper-world-defaults.yml, so a fresh Paper 26.4 server may never create
+    # the old files at all. Any of them is enough evidence that this is a
+    # Bukkit-family server with configs to tune.
+    local has_configs=0 config_file
+    for config_file in bukkit.yml spigot.yml config/paper-world-defaults.yml config/paper-global.yml; do
+        if [ -f "${config_file}" ]; then
+            has_configs=1
+            break
+        fi
+    done
+    if [ "${has_configs}" = "0" ]; then
         # Fallback for servers with no marker, e.g. placed by an external
-        # installer module. Without this it printed "se aplicara en el proximo
-        # arranque" on every single boot, forever, for a promise that could
-        # never be kept.
-        if [ -f server.properties ] && [ ! -f version_history.json ] && [ ! -d plugins ]; then
+        # installer module. Only conclude "not a Bukkit server" after it has
+        # actually booted once (version_history.json exists): before the first
+        # boot, a freshly installed Paper server has none of these files yet
+        # and used to be marked as "not Bukkit" forever.
+        if { [ -f version_history.json ] || [ -f logs/latest.log ]; } && [ ! -d plugins ]; then
             echo "${OPTIMIZE_PRESET_VERSION}" > "${OPTIMIZE_MARKER}"
-            log_info "Configuracion optimizada: este servidor no usa configs de Bukkit, no se volvera a comprobar"
+            log_info "Configuracion optimizada: este servidor no usa configs de Bukkit/Paper, no se volvera a comprobar"
             return 0
         fi
         log_info "Configuracion optimizada: los archivos aun no existen, se aplicara en el proximo arranque"
@@ -460,7 +520,7 @@ optimize_configs() {
     OPTIMIZED_COUNT=0
     log_info "Aplicando configuracion optimizada (una sola vez)..."
 
-    # --- bukkit.yml: fewer mobs alive at once, cheaper autosave -----------
+    # --- bukkit.yml (Paper 26.3 and older): fewer mobs, cheaper autosave ---
     yq_set bukkit.yml '.spawn-limits.monsters'       '50'
     yq_set bukkit.yml '.spawn-limits.animals'        '10'
     yq_set bukkit.yml '.spawn-limits.water-animals'  '5'
@@ -470,7 +530,7 @@ optimize_configs() {
     yq_set bukkit.yml '.ticks-per.autosave'          '6000'
     yq_set bukkit.yml '.chunk-gc.period-in-ticks'    '400'
 
-    # --- spigot.yml: shrink activation ranges, merge dropped items --------
+    # --- spigot.yml (Paper 26.3 and older) --------------------------------
     yq_set spigot.yml '.world-settings.default.mob-spawn-range'                '6'
     yq_set spigot.yml '.world-settings.default.entity-activation-range.animals'  '16'
     yq_set spigot.yml '.world-settings.default.entity-activation-range.monsters' '24'
@@ -489,6 +549,23 @@ optimize_configs() {
     yq_set config/paper-world-defaults.yml '.entities.spawning.despawn-ranges.monster.hard' '96'
     yq_set config/paper-world-defaults.yml '.tick-rates.mob-spawner'                        '2'
     yq_set config/paper-global.yml         '.misc.region-file-cache-size'                   '256'
+
+    # --- Paper 26.4+: merged bukkit/spigot values in paper-world-defaults --
+    # yq_set only changes keys that already exist, so these are harmless no-ops
+    # on versions that do not have them (or still use bukkit/spigot instead).
+    yq_set config/paper-world-defaults.yml '.entities.spawning.spawn-limits.monster'        '50'
+    yq_set config/paper-world-defaults.yml '.entities.spawning.spawn-limits.creature'       '10'
+    yq_set config/paper-world-defaults.yml '.entities.spawning.spawn-limits.water_creature' '5'
+    yq_set config/paper-world-defaults.yml '.entities.spawning.spawn-limits.water_ambient'  '5'
+    yq_set config/paper-world-defaults.yml '.entities.spawning.spawn-limits.ambient'        '1'
+    yq_set config/paper-world-defaults.yml '.entities.spawning.ticks-per-spawn.monster'     '4'
+    yq_set config/paper-world-defaults.yml '.entities.spawning.mob-spawn-range'             '6'
+    yq_set config/paper-world-defaults.yml '.entities.activation-range.animals'             '16'
+    yq_set config/paper-world-defaults.yml '.entities.activation-range.monsters'            '24'
+    yq_set config/paper-world-defaults.yml '.entities.activation-range.misc'                '8'
+    yq_set config/paper-world-defaults.yml '.entities.behavior.merge-radius.item'           '3.5'
+    yq_set config/paper-world-defaults.yml '.entities.behavior.merge-radius.experience'     '4.0'
+    yq_set config/paper-world-defaults.yml '.collisions.max-entity-collisions'              '2'
 
     # --- Paper before 1.19 (single paper.yml) ------------------------------
     yq_set paper.yml '.world-settings.default.max-auto-save-chunks-per-tick' '8'
@@ -585,6 +662,10 @@ configure_geyser_port() {
             log_warn "'Puerto de Geyser' esperaba un numero y recibio '${port}'. Se deja el que tenga la config."
             return 0 ;;
     esac
+    if [ "${port}" -lt 1 ] || [ "${port}" -gt 65535 ]; then
+        log_warn "'Puerto de Geyser' debe estar entre 1 y 65535 y recibio '${port}'. Se deja el que tenga la config."
+        return 0
+    fi
 
     # Located by pattern rather than by the exact path: if Geyser ever renames
     # its folder, a search still finds the file while a hardcoded path would
@@ -751,6 +832,12 @@ configure_voicechat_port() {
             log_warn "'Puerto del chat de voz' esperaba un numero o -1, y recibio '${port}'."
             log_warn "Se deja el que tenga la configuracion del mod."
             return 1 ;;
+        *)
+            if [ "${port}" -lt 1 ] || [ "${port}" -gt 65535 ]; then
+                log_warn "'Puerto del chat de voz' debe estar entre 1 y 65535, y recibio '${port}'."
+                log_warn "Se deja el que tenga la configuracion del mod."
+                return 1
+            fi ;;
     esac
 
     # -1 means "reuse the Minecraft server's port", which works because Wings
@@ -1056,26 +1143,27 @@ verify_checksum() {
     return 0
 }
 
-# Resolves the newest Minecraft version for a PaperMC project. The v3 endpoint
-# returns versions grouped by family, newest family first.
+# Resolves the newest Minecraft version for a Fill v3 project. The endpoint
+# returns versions grouped by family, newest family first. PaperMC projects
+# live under fill.papermc.io/v3; Leaf uses dl.leafmc.one/v3 with the same shape.
 #
 # Released versions are preferred over in-development ones: Velocity's newest
 # entry is a -SNAPSHOT branch, and "latest" should not put anyone on that.
 # Filtering by build channel does not help, because snapshot versions still
 # publish their builds under the STABLE channel.
-paper_latest_version() {
-    local project="$1"
-    curl "${CURL_META[@]}" "https://fill.papermc.io/v3/projects/${project}" 2>/dev/null \
+fill_latest_version() {
+    local base="$1" project="$2"
+    curl "${CURL_META[@]}" "${base}/projects/${project}" 2>/dev/null \
         | jq -r '
             [ .versions | to_entries[] | .value[] ] as $all
             | ( [ $all[] | select(test("-(SNAPSHOT|rc|pre)") | not) ][0] // $all[0] // empty )'
 }
 
-# Prints "<build id> <download url>" for the newest build on the requested
-# channel, falling back to the newest build of any channel.
-paper_latest_build() {
-    local project="$1" version="$2" channel="$3"
-    curl "${CURL_META[@]}" "https://fill.papermc.io/v3/projects/${project}/versions/${version}/builds" 2>/dev/null \
+# Prints "<build id> <download url> <sha256>" for the newest build on the
+# requested channel, falling back to the newest build of any channel.
+fill_latest_build() {
+    local base="$1" project="$2" version="$3" channel="$4"
+    curl "${CURL_META[@]}" "${base}/projects/${project}/versions/${version}/builds" 2>/dev/null \
         | jq -r --arg ch "${channel}" '
             ( [ .[] | select(.channel == $ch) ][0] // .[0] ) as $b
             | if $b == null then empty
@@ -1083,16 +1171,17 @@ paper_latest_build() {
               end'
 }
 
-update_paper_family() {
-    local project="$1" version="$2" channel="$3"
+# Downloads and swaps the jar only when the build differs from the recorded one.
+update_fill_project() {
+    local base="$1" project="$2" version="$3" channel="$4"
 
     if is_auto "${version}" || [ "${version}" = "latest" ]; then
-        version=$(paper_latest_version "${project}")
+        version=$(fill_latest_version "${base}" "${project}")
         [ -z "${version}" ] && { log_warn "No se pudo determinar la ultima version de ${project}, se omite"; return 1; }
     fi
 
     local result build url
-    result=$(paper_latest_build "${project}" "${version}" "${channel}")
+    result=$(fill_latest_build "${base}" "${project}" "${version}" "${channel}")
     [ -z "${result}" ] && { log_warn "No hay builds de ${project} para ${version}, se omite"; return 1; }
 
     read -r build url sha <<< "${result}"
@@ -1117,6 +1206,14 @@ update_paper_family() {
         log_error "Fallo la descarga, se mantiene la version actual"
         return 1
     fi
+}
+
+update_paper_family() {
+    update_fill_project "https://fill.papermc.io/v3" "$1" "$2" "$3"
+}
+
+update_leaf() {
+    update_fill_project "https://dl.leafmc.one/v3" "leaf" "$1" "${UPDATE_CHANNEL:-STABLE}"
 }
 
 update_purpur() {
@@ -1153,49 +1250,6 @@ update_purpur() {
     else
         rm -f "${SERVER_JARFILE}.tmp"
         log_error "Fallo la descarga, se mantiene la version actual"
-        return 1
-    fi
-}
-
-# Leaf has its own API, shaped like PaperMC's v2.
-update_leaf() {
-    local version="$1"
-
-    if is_auto "${version}" || [ "${version}" = "latest" ]; then
-        version=$(curl "${CURL_META[@]}" "https://api.leafmc.one/v2/projects/leaf" 2>/dev/null | jq -r '.versions[-1] // empty')
-        [ -z "${version}" ] && { log_warn "No se pudo determinar la ultima version de Leaf, se omite"; return 1; }
-    fi
-
-    local build
-    build=$(curl "${CURL_META[@]}" "https://api.leafmc.one/v2/projects/leaf/versions/${version}" 2>/dev/null | jq -r '.builds[-1] // empty')
-    [ -z "${build}" ] && { log_warn "No hay builds de Leaf para ${version}, se omite"; return 1; }
-
-    local marker="leaf-${version}-${build}"
-    if [ -f "${STATE_FILE}" ] && [ "$(cat "${STATE_FILE}")" = "${marker}" ] && [ -f "${SERVER_JARFILE}" ]; then
-        log_ok "Leaf ${version} build ${build} ya esta actualizado"
-        return 0
-    fi
-
-    # One request, both fields: the name for the URL and the hash to verify it.
-    local meta name sha
-    meta=$(curl "${CURL_META[@]}" "https://api.leafmc.one/v2/projects/leaf/versions/${version}/builds/${build}" 2>/dev/null)
-    name=$(echo "${meta}" | jq -r '.downloads.primary.name // empty')
-    sha=$(echo "${meta}" | jq -r '.downloads.primary.sha256 // empty')
-    [ -z "${name}" ] && { log_warn "No se pudo resolver la descarga de Leaf, se omite"; return 1; }
-
-    log_info "Descargando Leaf ${version} build ${build}"
-    if curl "${CURL_OPTS[@]}" -o "${SERVER_JARFILE}.tmp" \
-        "https://api.leafmc.one/v2/projects/leaf/versions/${version}/builds/${build}/downloads/${name}"; then
-        if ! verify_checksum "${SERVER_JARFILE}.tmp" "${sha}" sha256; then
-            rm -f "${SERVER_JARFILE}.tmp"
-            return 1
-        fi
-        mv "${SERVER_JARFILE}.tmp" "${SERVER_JARFILE}"
-        echo "${marker}" > "${STATE_FILE}"
-        log_ok "Actualizado a Leaf ${version} build ${build}"
-    else
-        rm -f "${SERVER_JARFILE}.tmp"
-        log_error "Fallo la descarga, se mantiene el jar actual"
         return 1
     fi
 }
@@ -1286,13 +1340,24 @@ update_pufferfish() {
     fi
 }
 
-# BungeeCord is a single jar on md-5's Jenkins with no versions to choose from,
-# so the build number is the whole story.
+# BungeeCord is a single jar with no versions to choose from. Its old
+# ci.md-5.net Jenkins is gone; releases are published on GitHub with tags such
+# as build/b2118 and the asset carries a sha256 digest.
 update_bungeecord() {
-    local info build
-    info=$(curl "${CURL_META[@]}" "https://ci.md-5.net/job/BungeeCord/lastSuccessfulBuild/api/json?tree=number" 2>/dev/null)
-    build=$(echo "${info}" | jq -r '.number // empty')
-    [ -z "${build}" ] && { log_warn "No se pudo consultar el ultimo build de BungeeCord, se omite"; return 1; }
+    local release tag result build url sha
+    release=$(curl "${CURL_META[@]}" "https://api.github.com/repos/SpigotMC/BungeeCord/releases/latest" 2>/dev/null)
+    tag=$(echo "${release}" | jq -r '.tag_name // empty' 2>/dev/null)
+    result=$(echo "${release}" | jq -r '
+        [ .assets[]? | select(.name == "BungeeCord.jar") ][0]
+        | if . == null then empty
+          else "\(.browser_download_url) \((.digest // "") | sub("^sha256:";""))" end' 2>/dev/null)
+    if [ -z "${tag}" ] || [ -z "${result}" ]; then
+        log_warn "No se pudo consultar BungeeCord en GitHub (limite de consultas por IP), se omite"
+        return 1
+    fi
+
+    build="${tag##*/}" # build/b2118 -> b2118
+    read -r url sha <<< "${result}"
 
     local marker="bungeecord-${build}"
     if [ -f "${STATE_FILE}" ] && [ "$(cat "${STATE_FILE}")" = "${marker}" ] && [ -f "${SERVER_JARFILE}" ]; then
@@ -1301,8 +1366,11 @@ update_bungeecord() {
     fi
 
     log_info "Descargando BungeeCord build ${build}"
-    if curl "${CURL_OPTS[@]}" -o "${SERVER_JARFILE}.tmp" \
-        "https://ci.md-5.net/job/BungeeCord/lastSuccessfulBuild/artifact/bootstrap/target/BungeeCord.jar"; then
+    if curl "${CURL_OPTS[@]}" -o "${SERVER_JARFILE}.tmp" "${url}"; then
+        if ! verify_checksum "${SERVER_JARFILE}.tmp" "${sha}" sha256; then
+            rm -f "${SERVER_JARFILE}.tmp"
+            return 1
+        fi
         mv "${SERVER_JARFILE}.tmp" "${SERVER_JARFILE}"
         echo "${marker}" > "${STATE_FILE}"
         log_ok "Actualizado a BungeeCord build ${build}"
@@ -1500,6 +1568,15 @@ build_memory_flags() {
         JVM_FLAGS+=("-XX:MaxRAMPercentage=${MAX_RAM_PERCENTAGE:-80.0}")
         log_info "Memoria: hasta ${MAX_RAM_PERCENTAGE:-80.0}% del total (reserva para el sistema activada)"
     else
+        # -Xms larger than -Xmx aborts the JVM before Minecraft can print
+        # anything useful. Clamp instead of letting a typo keep the server down.
+        case "${xms}" in
+            ''|*[!0-9]*) xms=128 ;;
+        esac
+        if [ "${xms}" -gt "${SERVER_MEMORY}" ]; then
+            log_warn "La memoria minima (${xms} MB) supera la maxima (${SERVER_MEMORY} MB); se ajusta a ${SERVER_MEMORY} MB."
+            xms="${SERVER_MEMORY}"
+        fi
         JVM_FLAGS+=("-Xms${xms}M" "-Xmx${SERVER_MEMORY}M")
         log_info "Memoria: ${xms} MB minimo, ${SERVER_MEMORY} MB maximo"
     fi
@@ -1507,7 +1584,16 @@ build_memory_flags() {
 
 build_gc_flags() {
     local gc
-    gc=$(echo "${GC_TYPE:-auto}" | tr '[:upper:]' '[:lower:]')
+    gc=$(printf '%s' "${GC_TYPE:-auto}" | tr '[:upper:]' '[:lower:]')
+
+    # OpenJ9 rejects or warns about HotSpot-only flags (the G1 tuning set,
+    # ZGC, Shenandoah). Its own default collector is the right choice.
+    if [ "${IS_OPENJ9}" = "1" ]; then
+        if is_true "${AIKAR_FLAGS}" || ! is_auto "${GC_TYPE:-auto}"; then
+            log_info "OpenJ9 detectado: se omiten las flags de GC de HotSpot (Aikar/GC_TYPE)."
+        fi
+        return 0
+    fi
 
     # Aikar's flags are a complete G1 tuning set; they conflict with picking a
     # different collector, so they take precedence and short-circuit.
@@ -1594,12 +1680,38 @@ build_compat_flags() {
     fi
 
     if is_true "${SIMD_OPERATIONS}"; then
-        if [ "${JAVA_MAJOR}" -ge 16 ]; then
+        if [ "${IS_OPENJ9}" = "1" ]; then
+            log_warn "OpenJ9 no incluye el modulo Vector API; las operaciones SIMD se omiten"
+        elif [ "${JAVA_MAJOR}" -ge 16 ]; then
             JVM_FLAGS+=(--add-modules=jdk.incubator.vector)
             log_info "Operaciones SIMD activadas"
         else
             log_warn "Las operaciones SIMD necesitan Java 16 o superior, se omiten"
         fi
+    fi
+
+    # Paper recommends compact object headers from Java 24/25 onwards (it is
+    # part of the recommended flag set for Minecraft 26.x). Only HotSpot has
+    # it, and Java 24 still requires the experimental unlock already passed.
+    # Skip it with an explicitly chosen ZGC/Shenandoah (their combination with
+    # compact headers is not guaranteed on every build); Aikar/Velocity force
+    # G1 on real servers, where it is safe.
+    local allow_compact=1 gc_norm
+    gc_norm=$(printf '%s' "${GC_TYPE:-auto}" | tr '[:upper:]' '[:lower:]')
+    case "${gc_norm}" in
+        zgc|zgc-gen|generational-zgc|shenandoah)
+            if ! is_true "${AIKAR_FLAGS}" || { [ "${IS_PROXY}" = "1" ] && [ "${SERVER_TYPE}" != "velocity" ]; }; then
+                allow_compact=0
+            fi ;;
+    esac
+    if [ "${IS_OPENJ9}" != "1" ] && [ "${JAVA_MAJOR}" -ge 24 ] && [ "${allow_compact}" = "1" ]; then
+        case " ${JVM_FLAGS[*]} " in
+            *" -XX:+UseCompactObjectHeaders "*)
+                ;;
+            *)
+                JVM_FLAGS+=(-XX:+UnlockExperimentalVMOptions -XX:+UseCompactObjectHeaders)
+                log_info "Cabeceras de objeto compactas activadas (Java ${JAVA_MAJOR})" ;;
+        esac
     fi
 
     JVM_FLAGS+=("-Duser.timezone=${TZ}")
@@ -1638,8 +1750,22 @@ required_java_for() {
         # Calendar-versioned releases. 26.x requires Java 25, verified against
         # Paper's own API; anything newer is assumed to need at least as much.
         2[0-5].*)                      echo 21 ;;
-        26.*|2[7-9].*|[3-9][0-9].*)    echo 25 ;;
+        26.*|2[7-9].*|[3-9][0-9].*|[1-9][0-9][0-9]*.*) echo 25 ;;
         *)                             echo 0 ;;
+    esac
+}
+
+# Minimum Java for Velocity, read from the version recorded by the installer.
+# Velocity 4.x jumped to Java 25 and 3.5.x to Java 21, verified against
+# fill.papermc.io/v3/projects/velocity/versions.
+required_java_for_velocity() {
+    case "$1" in
+        4.*)   echo 25 ;;
+        3.5*)  echo 21 ;;
+        3.*)   echo 17 ;;
+        2.*)   echo 17 ;;
+        1.*)   echo 8 ;;
+        *)     echo 0 ;;
     esac
 }
 
@@ -1696,8 +1822,8 @@ validate() {
             log_error "Falta el archivo de argumentos '${ARGS_FILE}'. Vuelve a instalar la version desde la pestana Versiones del panel."
             return 1
         fi
-    elif [ ! -f "${SERVER_JARFILE}" ]; then
-        log_error "No se encuentra el archivo '${SERVER_JARFILE}' en la carpeta del servidor."
+    elif [ ! -f "${LAUNCH_JAR:-$SERVER_JARFILE}" ]; then
+        log_error "No se encuentra el archivo '${LAUNCH_JAR:-$SERVER_JARFILE}' en la carpeta del servidor."
         log_error "Revisa la opcion 'Archivo JAR del servidor', o reinstala el servidor."
         return 1
     fi
@@ -1715,6 +1841,18 @@ validate() {
                 log_warn "Minecraft ${mc} necesita Java ${need} o superior, y esta imagen tiene Java ${JAVA_MAJOR}."
                 log_warn "Cambia la version de Java en el panel o el servidor no arrancara."
             fi
+        fi
+    fi
+
+    # Proxies do not run Minecraft, so the check above never sees them. Read
+    # the Velocity version recorded by the installer and compare it instead.
+    if [ "${SERVER_TYPE}" = "velocity" ] && [ -f .multiversion-version ]; then
+        local velocity_version velocity_need
+        velocity_version=$(tr -d '\r\n' < .multiversion-version)
+        velocity_need=$(required_java_for_velocity "${velocity_version}")
+        if [ "${velocity_need}" -gt 0 ] && [ "${JAVA_MAJOR}" -lt "${velocity_need}" ]; then
+            log_warn "Velocity ${velocity_version} necesita Java ${velocity_need} o superior, y esta imagen tiene Java ${JAVA_MAJOR}."
+            log_warn "Cambia la version de Java en el panel o el proxy no arrancara."
         fi
     fi
 
@@ -1742,9 +1880,9 @@ build_command() {
         CMD+=("@${ARGS_FILE}" nogui)
     else
         if [ -n "${ARGS_FILE}" ]; then
-            log_warn "El archivo de argumentos '${ARGS_FILE}' ya no existe. Se arranca con ${SERVER_JARFILE}."
+            log_warn "El archivo de argumentos '${ARGS_FILE}' ya no existe. Se arranca con ${LAUNCH_JAR:-$SERVER_JARFILE}."
         fi
-        CMD+=(-jar "${SERVER_JARFILE}")
+        CMD+=(-jar "${LAUNCH_JAR:-$SERVER_JARFILE}")
         # Proxies have no GUI to disable and will reject the argument.
         [ "${IS_PROXY}" = "1" ] || CMD+=(nogui)
     fi
@@ -1888,23 +2026,56 @@ run_antimalware() (
 )
 
 # ---------------------------------------------------------------------------
+# Leaf first-start config
+#
+# Leaf 26.x's loader exits on its very first start if config/leaf-loader.yml
+# does not exist, asking the owner to review it and start again. Creating an
+# empty file lets Leaf fill in its defaults and boot on the first try. Only
+# applies to Leaf installs (identified by the installer marker): on any other
+# software the file would be useless.
+# ---------------------------------------------------------------------------
+
+prepare_leaf_loader() {
+    local software=""
+    [ -f .multiversion-software ] && software=$(tr -d '\r\n' < .multiversion-software)
+    [ "${software}" = "leaf" ] || return 0
+    [ -e config/leaf-loader.yml ] && return 0
+    mkdir -p config 2>/dev/null || return 0
+    : > config/leaf-loader.yml 2>/dev/null || return 0
+    log_info "Leaf: creado config/leaf-loader.yml vacio para que el primer arranque no se detenga."
+}
+
+# Waterfall and BungeeCord share one detection type on disk. The installer
+# marker is the only way to tell whether Waterfall was installed, so use it
+# to show a deprecation notice without changing detection or launch behaviour.
+warn_deprecated_software() {
+    local software=""
+    [ -f .multiversion-software ] && software=$(tr -d '\r\n' < .multiversion-software)
+    if [ "${software}" = "waterfall" ]; then
+        log_warn "Waterfall esta descontinuado por PaperMC y ya no recibe versiones nuevas de Minecraft."
+        log_warn "Se sigue soportando, pero se recomienda migrar a Velocity."
+    fi
+}
+
+# ---------------------------------------------------------------------------
 # Main
 # ---------------------------------------------------------------------------
 
 detect_server_type
 log_ok "Software detectado: ${SERVER_TYPE}$([ -n "${ARGS_FILE}" ] && echo " (args: ${ARGS_FILE})")"
+warn_deprecated_software
 
 run_auto_update
 
 # Detection runs again after an update: a jar swap can change the software.
 if is_true "${AUTO_UPDATE}"; then
-    ARGS_FILE=""
     detect_server_type
 fi
 
 ensure_args_jar
 accept_eula
 apply_proxy_config
+prepare_leaf_loader
 optimize_configs
 install_geyser
 check_voicechat
@@ -1925,7 +2096,7 @@ if is_true "${ANTIMALWARE_SCAN:-0}"; then
     run_antimalware || exit $?
 fi
 
-STARTUP_MODE=$(echo "${STARTUP_MODE:-auto}" | tr '[:upper:]' '[:lower:]')
+STARTUP_MODE=$(printf '%s' "${STARTUP_MODE:-auto}" | tr '[:upper:]' '[:lower:]')
 
 if [ "${STARTUP_MODE}" = "manual" ]; then
     if ! build_command_manual; then

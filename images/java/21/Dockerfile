@@ -29,8 +29,8 @@ RUN         apt-get update -y \
 # a different parent, which in those files it does.
 # TARGETARCH is amd64/arm64, matching yq's own release naming.
 ARG         TARGETARCH
-ARG         YQ_VERSION=4.53.6
-RUN         case "${TARGETARCH}" in amd64) YQ_SHA256=c5f056448f973ae7d39b5401949648a78f2dc1947d6a8eb65be60d5c504b9385 ;; arm64) YQ_SHA256=88a1016bc1d657375a35864e4f44b6f333df8ff97b559f51bba0adcb2169df09 ;; *) exit 1 ;; esac \
+ARG         YQ_VERSION=4.55.1
+RUN         case "${TARGETARCH}" in amd64) YQ_SHA256=6e92be74575f4a03255b0aff9f7fcba37071a26c955387d4f62ca21ed4e190e9 ;; arm64) YQ_SHA256=69d0349df0e6b6bcedc7261d4672c09169505fbbbce277e4a20dcec8ee7580e9 ;; *) exit 1 ;; esac \
             && curl -fsSL "https://github.com/mikefarah/yq/releases/download/v${YQ_VERSION}/yq_linux_${TARGETARCH}" -o /usr/bin/yq \
             && echo "${YQ_SHA256}  /usr/bin/yq" | sha256sum -c - \
             && chmod +x /usr/bin/yq \

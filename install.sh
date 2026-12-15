@@ -457,7 +457,6 @@ SOFTWARE=$(echo "${SERVER_SOFTWARE:-paper}" | tr '[:upper:]' '[:lower:]')
 VERSION="${SERVER_VERSION:-latest}"
 CHANNEL="${UPDATE_CHANNEL:-STABLE}"
 JARFILE="${SERVER_JARFILE:-server.jar}"
-INSTALL_MODE="environment"
 
 # Hex Minecraft Modpacks protocol 2 uses an internal, non-user-editable egg
 # variable. The payload is Base64 JSON so catalogue identifiers and labels are
@@ -465,7 +464,6 @@ INSTALL_MODE="environment"
 # makes the request one-shot without weakening the egg file denylist.
 MODPACK_REQUEST_B64="${HEXMINECRAFTMODPACK_REQUEST:-}"
 MODPACK_REQUEST=0
-MODPACK_ALREADY_CONSUMED=0
 MODPACK_PROVIDER=""
 MODPACK_ID=""
 MODPACK_NAME=""
@@ -530,7 +528,6 @@ if [ -n "${MODPACK_REQUEST_B64}" ]; then
     fi
 
     if [ "${CONSUMED_NONCE}" = "${MODPACK_NONCE}" ]; then
-        MODPACK_ALREADY_CONSUMED=1
         echo "Este modpack ya se instalo antes; no se vuelve a instalar."
     else
         MODPACK_PROVIDER=$(printf '%s' "${MODPACK_JSON}" | jq -r '.provider' | tr '[:upper:]' '[:lower:]')
@@ -550,7 +547,6 @@ if [ -n "${MODPACK_REQUEST_B64}" ]; then
         EULA="${MODPACK_EULA}"
         VERSION="${MODPACK_MINECRAFT_VERSION}"
         MODPACK_REQUEST=1
-        INSTALL_MODE="${MODPACK_MODE}"
         echo "Solicitud segura recibida desde el instalador de Modpacks."
     fi
 fi
@@ -564,11 +560,30 @@ fi
 # backups cover the data. The only exception is a modpack request that asked
 # to keep the world, which is a choice the customer made in the modpack module.
 # ---------------------------------------------------------------------------
+# Input validation. Both values end up in download URLs and file names, so
+# only the characters used by real versions and jar names are accepted.
+# Module-provided values ("modpack", "latest", "26.4.1-rc-3", NeoForge
+# "26.4.0.34-beta", "server.jar") all pass.
+case "${VERSION}" in
+    ''|-*|.*|*[!A-Za-z0-9._+-]*)
+        echo "ERROR: version no valida: '${VERSION}'. Usa solo letras, numeros, punto, guion, guion bajo y '+' (por ejemplo 26.4 o latest)." >&2
+        exit 1 ;;
+esac
+if [ "${#VERSION}" -gt 64 ]; then
+    echo "ERROR: la version indicada es demasiado larga." >&2
+    exit 1
+fi
 case "${JARFILE}" in
-    ''|.jar|*[!A-Za-z0-9._-]*|-*) echo "ERROR: nombre de JAR no valido." >&2; exit 1 ;;
+    ''|-*|.*|*[!A-Za-z0-9._-]*)
+        echo "ERROR: nombre de JAR no valido. Usa solo letras, numeros, punto, guion y guion bajo." >&2
+        exit 1 ;;
     *.jar) ;;
     *) echo "ERROR: el archivo de arranque debe terminar en .jar." >&2; exit 1 ;;
 esac
+if [ "${#JARFILE}" -gt 128 ]; then
+    echo "ERROR: el nombre del archivo JAR es demasiado largo." >&2
+    exit 1
+fi
 if [ "${MODPACK_REQUEST}" = "1" ] && [ "${SOFTWARE}" != "none" ]; then
     echo "ERROR: la configuracion de este servidor no permite instalar modpacks. Contacta con soporte." >&2
     exit 1
@@ -596,6 +611,13 @@ if [ "${MV_PRESERVE}" = "preserve" ]; then
     rm -f .multiversion-software .multiversion-version .multiversion-update .multiversion-optimized
     rm -f .hexminecraftversion-installed.json
     rm -f .hexminecraftmodpacks-installed.json
+
+    # Proxy and hybrid config files are also detection markers (checked before
+    # loader files by the entrypoint). Kept in a software switch, an old
+    # velocity.toml, BungeeCord config.yml, mohist.yml or arclight.conf would
+    # make the new server boot as the old software.
+    rm -f velocity.toml config.yml mohist.yml arclight.conf settings.yml
+    rm -rf mohist_config arclight
 
     # The log of the runtime that is being replaced outlives it here,
     # and the Hex modules fall back to logs/latest.log when no marker
@@ -651,9 +673,23 @@ detect_modpack_minecraft_version() {
     done
     IFS="${OLD_IFS}"
 
-    for LOADER_PATH in libraries/net/minecraftforge/forge/* libraries/net/fabricmc/intermediary/* libraries/net/minecraft/server/* versions/*/*.json; do
+    # Matches both the old scheme (1.21.4) and the calendar scheme (26.1.2).
+    MC_VERSION_RE='(1\.[0-9]+(\.[0-9]+)?|[2-9][0-9]\.[0-9]+(\.[0-9]+)?)'
+    for LOADER_PATH in libraries/net/neoforged/neoforge/* libraries/net/minecraftforge/forge/* libraries/net/fabricmc/intermediary/* libraries/net/minecraft/server/* versions/*/*.json; do
         [ -e "${LOADER_PATH}" ] || continue
-        CANDIDATE=$(basename "${LOADER_PATH}" | grep -oE '^(1\.[0-9]+(\.[0-9]+)?)' | head -1 || true)
+        BASE_NAME=$(basename "${LOADER_PATH}")
+        case "${LOADER_PATH}" in
+            libraries/net/neoforged/neoforge/*)
+                # NeoForge version 21.1.268 -> MC 1.21.1; 26.4.0.34-beta -> MC 26.4;
+                # 26.1.2.130 -> MC 26.1.2.
+                CANDIDATE=$(printf '%s' "${BASE_NAME}" | awk -F. '
+                    $1 >= 26 { if ($3 + 0 == 0) printf "%s.%s", $1, $2; else printf "%s.%s.%s", $1, $2, $3; exit }
+                    NF >= 2  { printf "1.%s", $1; if ($2 + 0 != 0) printf ".%s", $2; exit }')
+                ;;
+            *)
+                CANDIDATE=$(printf '%s' "${BASE_NAME}" | grep -oE "^${MC_VERSION_RE}" | head -1 || true)
+                ;;
+        esac
         if [ -n "${CANDIDATE}" ]; then
             printf '%s\n' "${CANDIDATE}"
             return 0
@@ -662,7 +698,7 @@ detect_modpack_minecraft_version() {
 
     for LAUNCHER_FILE in minecraft_server.*.jar forge-*.jar neoforge-*.jar; do
         [ -e "${LAUNCHER_FILE}" ] || continue
-        CANDIDATE=$(printf '%s' "${LAUNCHER_FILE}" | grep -oE '1\.[0-9]+(\.[0-9]+)?' | head -1 || true)
+        CANDIDATE=$(printf '%s' "${LAUNCHER_FILE}" | grep -oE "${MC_VERSION_RE}" | head -1 || true)
         if [ -n "${CANDIDATE}" ]; then
             printf '%s\n' "${CANDIDATE}"
             return 0
@@ -719,6 +755,10 @@ echo "=================================================="
 echo " Software : ${SOFTWARE}"
 echo " Version  : ${VERSION}"
 echo " Archivo  : ${JARFILE}"
+if [ "${SOFTWARE}" = "waterfall" ]; then
+    echo " Aviso    : Waterfall esta descontinuado por PaperMC."
+    echo "            Se instala igualmente, pero se recomienda Velocity."
+fi
 echo "=================================================="
 
 if [ "${SOFTWARE}" = "none" ]; then
@@ -910,7 +950,7 @@ installer_java_for() {
         1.20|1.20.[0-4]*)    echo 17 ;;
         1.20*|1.21*)         echo 21 ;;
         2[0-5].*)            echo 21 ;;
-        26.*|2[7-9].*)       echo 25 ;;
+        26.*|2[7-9].*|[3-9][0-9].*) echo 25 ;;
         *)                   echo 21 ;;
     esac
 }
@@ -1014,18 +1054,21 @@ run_modloader_installer() {
     echo "Revisa los mensajes anteriores; si el servidor no inicia, contacta con soporte."
 }
 
-# --- PaperMC family (paper, folia, velocity, waterfall) --------------------
+# --- Fill v3 projects (PaperMC family and Leaf) ----------------------------
 # api.papermc.io/v2 was shut down on 2026-07-01; everything goes through the
-# Fill v3 API, which rejects requests without a descriptive User-Agent.
-install_paper_family() {
-    PROJECT="$1"
+# Fill v3 API. Leaf moved from its own v2 API (dead hostname) to a Fill v3
+# compatible API at dl.leafmc.one, which requires a User-Agent with contact
+# information. Both APIs share the same response shape.
+install_fill_project() {
+    FILL_API="$1"
+    PROJECT="$2"
 
     # Released versions are preferred over in-development ones: Velocity's
     # newest entry is a -SNAPSHOT branch, and "latest" should not land there.
     # Filtering by build channel does not help, since snapshot versions still
     # publish their builds under the STABLE channel.
     if [ "${VERSION}" = "latest" ] || [ -z "${VERSION}" ]; then
-        VERSION=$(fetch_meta "https://fill.papermc.io/v3/projects/${PROJECT}" | jq -r '
+        VERSION=$(fetch_meta "${FILL_API}/projects/${PROJECT}" | jq -r '
             [ .versions | to_entries[] | .value[] ] as $all
             | ( [ $all[] | select(test("-(SNAPSHOT|rc|pre)") | not) ][0] // $all[0] // empty )')
         require_data "${VERSION}" "no se pudo determinar una version para ${PROJECT}."
@@ -1033,7 +1076,7 @@ install_paper_family() {
     fi
 
     # One request for both the URL and the hash that validates it.
-    BUILD_JSON=$(fetch_meta "https://fill.papermc.io/v3/projects/${PROJECT}/versions/${VERSION}/builds" \
+    BUILD_JSON=$(fetch_meta "${FILL_API}/projects/${PROJECT}/versions/${VERSION}/builds" \
         | jq -r --arg ch "${CHANNEL}" '
             ( [ .[] | select(.channel == $ch) ][0] // .[0] ) as $b
             | if $b == null then empty
@@ -1048,6 +1091,11 @@ install_paper_family() {
     echo "Descargando ${URL}"
     fetch -o "${JARFILE}" "${URL}"
     verify_sha "${JARFILE}" "${SHA}" sha256
+}
+
+# --- PaperMC family (paper, folia, velocity, waterfall) --------------------
+install_paper_family() {
+    install_fill_project "https://fill.papermc.io/v3" "$1"
 }
 
 # --- Purpur ----------------------------------------------------------------
@@ -1187,14 +1235,16 @@ install_fabric() {
 # Unlike Fabric, Quilt publishes no ready-made server jar: its installer has to
 # be run, and it produces quilt-server-launch.jar, which the entrypoint detects.
 install_quilt() {
-    ensure_java 17
-
     if [ "${VERSION}" = "latest" ] || [ -z "${VERSION}" ]; then
-        # Quilt tracks Minecraft's own versions, and Fabric's meta is the
-        # simplest source for "newest stable Minecraft".
-        VERSION=$(fetch_meta "https://meta.fabricmc.net/v2/versions/game" | jq -r '[.[] | select(.stable == true)][0].version // empty')
+        # Quilt's own game list, not Fabric's: Quilt can lag behind the newest
+        # Minecraft release (for example 26.3 when Fabric already lists 26.4),
+        # and asking its installer for a version it does not track yet fails.
+        VERSION=$(fetch_meta "https://meta.quiltmc.org/v3/versions/game" | jq -r '[.[] | select(.stable == true)][0].version // empty')
         require_data "${VERSION}" "no se pudo determinar la ultima version de Minecraft para Quilt."
+        echo "Ultima version de Quilt: ${VERSION}"
     fi
+
+    ensure_java "$(installer_java_for "${VERSION}")"
 
     # One request, both fields: the URL and the hash that validates it.
     IMETA=$(fetch_meta "https://meta.quiltmc.org/v3/versions/installer" || true)
@@ -1278,8 +1328,20 @@ neoforge_prefix() {
 # any error to notice. Plain lexical sort over a padded key is correct
 # everywhere.
 neoforge_highest() {
-    awk -F. '{ printf "%05d%05d%05d%05d %s\n", $1, $2, $3, $4, $0 }' \
-        | sort | tail -1 | cut -d' ' -f2
+    awk -F. '{
+        v = $0
+        # $4 can carry a suffix (-beta, -alpha...): strip it before sorting so
+        # the numeric build still counts instead of collapsing to zero.
+        sub(/[^0-9].*$/, "", $4)
+        printf "%05d%05d%05d%05d %s\n", $1 + 0, $2 + 0, $3 + 0, $4 + 0, v
+    }' | sort | tail -1 | cut -d' ' -f2
+}
+
+# Stable releases carry no -alpha, -beta or +snapshot suffix. Alpha snapshot
+# builds are not installers for a released Minecraft version and must never be
+# picked as the fallback.
+neoforge_stable_versions() {
+    grep -Ev -- '-(alpha|beta)|[+]snapshot'
 }
 
 neoforge_minecraft_version() {
@@ -1299,8 +1361,8 @@ install_neoforge() {
     require_data "${ALL}" "la lista de versiones de NeoForge llego vacia."
 
     if [ "${VERSION}" = "latest" ] || [ -z "${VERSION}" ]; then
-        NEO=$(echo "${ALL}" | grep -v -- '-beta' | neoforge_highest)
-        require_data "${NEO}" "no se pudo determinar la ultima version de NeoForge."
+        NEO=$(echo "${ALL}" | neoforge_stable_versions | neoforge_highest)
+        require_data "${NEO}" "no se pudo determinar la ultima version estable de NeoForge."
         VERSION=$(neoforge_minecraft_version "${NEO}")
     else
         PREFIX=$(neoforge_prefix "${VERSION}")
@@ -1312,12 +1374,12 @@ install_neoforge() {
 
         NEO=""
         if [ -n "${MATCHES}" ]; then
-            NEO=$(echo "${MATCHES}" | grep -v -- '-beta' | neoforge_highest)
+            NEO=$(echo "${MATCHES}" | neoforge_stable_versions | neoforge_highest)
             # Nothing stable yet for that Minecraft version: a beta is better
             # than failing, and NeoForge ships betas for months before promoting
-            # them.
+            # them. Alpha snapshots are never a substitute for a release.
             if [ -z "${NEO}" ]; then
-                NEO=$(echo "${MATCHES}" | neoforge_highest)
+                NEO=$(echo "${MATCHES}" | grep -E -- '-beta' | neoforge_highest)
             fi
         fi
         # Also accept a NeoForge version typed directly instead of a Minecraft one.
@@ -1328,7 +1390,8 @@ install_neoforge() {
             echo "ERROR: NeoForge no publica builds para Minecraft ${VERSION}." >&2
             echo "NeoForge solo existe desde Minecraft 1.20.2." >&2
             echo "Ultimas versiones disponibles:" >&2
-            echo "${ALL}" | grep -v -- '-beta' | awk -F. '{ printf "%05d%05d%05d%05d %s\n", $1, $2, $3, $4, $0 }' \
+            echo "${ALL}" | neoforge_stable_versions \
+                | awk -F. '{ v = $0; sub(/[^0-9].*$/, "", $4); printf "%05d%05d%05d%05d %s\n", $1 + 0, $2 + 0, $3 + 0, $4 + 0, v }' \
                 | sort | tail -10 | cut -d' ' -f2 | tr '\n' ' ' >&2
             echo >&2
             exit 1
@@ -1342,10 +1405,24 @@ install_neoforge() {
 }
 
 # --- BungeeCord ------------------------------------------------------------
-# Published as a single jar on md-5's Jenkins; no versions to pick from.
+# No versions to pick from. The old ci.md-5.net Jenkins is gone and
+# hub.spigotmc.org now redirects to GitHub Releases (tag build/bNNNN), which
+# also publishes the asset's SHA-256 digest.
 install_bungeecord() {
-    echo "Descargando BungeeCord (ultimo build estable)"
-    fetch -o "${JARFILE}" "https://ci.md-5.net/job/BungeeCord/lastSuccessfulBuild/artifact/bootstrap/target/BungeeCord.jar"
+    github_releases "SpigotMC/BungeeCord"
+
+    RESULT=$(github_asset "BungeeCord.jar")
+    if [ -z "${RESULT}" ]; then
+        echo "ERROR: no se encontro ningun BungeeCord.jar publicado." >&2
+        exit 1
+    fi
+
+    URL=$(echo "${RESULT}" | cut -d' ' -f1)
+    SHA=$(echo "${RESULT}" | cut -d' ' -f2)
+
+    echo "Descargando BungeeCord (ultimo build publicado)"
+    fetch -o "${JARFILE}" "${URL}"
+    verify_sha "${JARFILE}" "${SHA}" sha256
 }
 
 # --- GitHub releases helpers -----------------------------------------------
@@ -1373,28 +1450,10 @@ github_asset() {
 }
 
 # --- Leaf ------------------------------------------------------------------
-# Paper fork with its own API, shaped like PaperMC's v2. Being self-hosted, it
-# does not eat into the GitHub rate limit.
+# Paper fork. Since late 2026 it publishes through a Fill v3 compatible API at
+# dl.leafmc.one; the old api.leafmc.one v2 hostname no longer resolves.
 install_leaf() {
-    if [ "${VERSION}" = "latest" ] || [ -z "${VERSION}" ]; then
-        VERSION=$(fetch_meta "https://api.leafmc.one/v2/projects/leaf" | jq -r '.versions[-1] // empty')
-        require_data "${VERSION}" "no se pudo determinar la ultima version de Leaf."
-        echo "Ultima version de Leaf: ${VERSION}"
-    fi
-
-    BUILD=$(fetch_meta "https://api.leafmc.one/v2/projects/leaf/versions/${VERSION}" | jq -r '.builds[-1] // empty')
-    require_data "${BUILD}" "Leaf no publica builds para la version ${VERSION}."
-
-    # One request, both fields: the file name for the URL and its hash.
-    META=$(fetch_meta "https://api.leafmc.one/v2/projects/leaf/versions/${VERSION}/builds/${BUILD}" || true)
-    NAME=$(echo "${META}" | jq -r '.downloads.primary.name // empty')
-    SHA=$(echo "${META}" | jq -r '.downloads.primary.sha256 // empty')
-    require_data "${NAME}" "no se pudo resolver la descarga de Leaf ${VERSION}."
-
-    echo "Descargando Leaf ${VERSION} build ${BUILD}"
-    fetch -o "${JARFILE}" \
-        "https://api.leafmc.one/v2/projects/leaf/versions/${VERSION}/builds/${BUILD}/downloads/${NAME}"
-    verify_sha "${JARFILE}" "${SHA}" sha256
+    install_fill_project "https://dl.leafmc.one/v3" "leaf"
 }
 
 # --- Gale ------------------------------------------------------------------
@@ -1532,20 +1591,33 @@ install_pufferfish() {
 
 # --- Mohist ----------------------------------------------------------------
 # Hybrid: runs Forge mods and Bukkit plugins at the same time.
-# Prints "<url> <sha256>" for the newest build of a Minecraft version.
+# The old mohistmc.com/api/v2 endpoint was retired (HTTP 410). The replacement
+# API lives at api.mohistmc.com:
+#   GET /project/mohist/versions
+#   GET /project/mohist/<mc>/builds/latest
+#   GET /project/mohist/<mc>/builds/<id>/download
+# Prints "<url> <sha256>" for the newest build of a Minecraft version, or
+# nothing when that version has no builds.
 mohist_build_url() {
-    fetch_meta "https://mohistmc.com/api/v2/projects/mohist/$1/builds" 2>/dev/null \
-        | jq -r '.builds[-1] // empty | if . == null or . == "" then empty
-                 else "\(.originUrl) \(.fileSha256 // "")" end'
+    fetch_meta "https://api.mohistmc.com/project/mohist/$1/builds/latest" 2>/dev/null \
+        | jq -r --arg v "$1" '
+            if (.id // null) == null then empty
+            else "https://api.mohistmc.com/project/mohist/\($v)/builds/\(.id)/download \(.file_sha256 // "")" end' \
+            2>/dev/null || true
 }
 
 install_mohist() {
     if [ "${VERSION}" = "latest" ] || [ -z "${VERSION}" ]; then
-        # Mohist lists versions that have no builds yet (1.21.4 at time of
-        # writing), so walk backwards until one actually has a download.
-        VERSIONS=$(fetch_meta "https://mohistmc.com/api/v2/projects/mohist" | jq -r '.versions | reverse | .[]')
+        # The versions list is unordered and includes versions that have no
+        # builds yet (1.21.1 and 1.21.4 at time of writing), so sort it newest
+        # first and take the first version that actually answers with a build.
+        VERSIONS=$(fetch_meta "https://api.mohistmc.com/project/mohist/versions" \
+            | jq -r '.[].name' \
+            | awk -F. '{ printf "%05d%05d%05d %s\n", $1 + 0, $2 + 0, $3 + 0, $0 }' \
+            | sort -r | cut -d' ' -f2)
         require_data "${VERSIONS}" "no se pudo consultar las versiones de Mohist."
 
+        RESULT=""
         for CANDIDATE in ${VERSIONS}; do
             RESULT=$(mohist_build_url "${CANDIDATE}")
             if [ -n "${RESULT}" ]; then
@@ -1554,7 +1626,12 @@ install_mohist() {
             fi
             echo "Mohist ${CANDIDATE} aun no tiene builds, probando la anterior..."
         done
-        echo "Ultima version de Mohist con builds: ${VERSION}"
+        if [ -n "${RESULT}" ]; then
+            echo "Ultima version de Mohist con builds: ${VERSION}"
+        else
+            echo "ERROR: no hay builds de Mohist disponibles." >&2
+            exit 1
+        fi
     else
         RESULT=$(mohist_build_url "${VERSION}")
     fi

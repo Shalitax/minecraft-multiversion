@@ -24,14 +24,15 @@ el servidor tome el control. Mientras se hacen las comprobaciones solo se ve:
 ```
 
 Eso es normal, no es un cuelgue: hay consultas de red por medio. Después la
-consola se limpia y aparece el bloque completo, que se queda 5 segundos en
-pantalla antes de que el servidor empiece a escribir.
+consola se limpia y aparece el bloque completo, que se queda unos segundos en
+pantalla (`STARTUP_PAUSE`, 3 por defecto) antes de que el servidor empiece a
+escribir.
 
 Las dos primeras líneas del bloque identifican el entorno:
 
 ```
 [i] Java 21.0.5 (version 21)
-[i] Multiversion v1.3.0 | imagen 2026-08-03 01:34 UTC (20260803-a1b2c3d)
+[i] Multiversion v1.7.0 | imagen 2026-08-03 01:34 UTC (20260803-a1b2c3d)
 ```
 
 > **Antes de reiniciar un servidor que falló, copia el error.** La limpieza de
@@ -166,18 +167,32 @@ Causas por orden de frecuencia:
 2. El nodo se quedó sin RAM a mitad de la compilación
 3. Esa versión de Minecraft necesita otro JDK del que se instaló
 
-Los archivos temporales se borran solos, así que el servidor queda vacío y se
-puede reinstalar sin limpiar nada a mano.
+Los archivos temporales se descartan solos y, si la instalación falla, se
+conservan los archivos anteriores del servidor; se puede reintentar sin limpiar
+nada a mano.
 
 **Respuesta:** reintentar; si vuelve a fallar, ofrecer Paper.
 
 ### `ERROR: no se pudo consultar las versiones de arclight.`
 
 GitHub limita a **60 consultas por hora y por IP**, y esa IP la comparte todo el
-nodo. Con varias instalaciones de Arclight seguidas se agota.
+nodo. Con varias instalaciones seguidas de Arclight, Gale, NanoLimbo o
+BungeeCord se agota (sus builds se publican en GitHub Releases).
 
-**Respuesta:** reintentar en unos minutos. Solo afecta a Arclight; ningún otro
-software usa la API de GitHub.
+**Respuesta:** reintentar en unos minutos. Afecta a Arclight, Gale, NanoLimbo y
+BungeeCord; el resto de softwares usa sus propias APIs.
+
+### `ERROR: version no valida: 'X'. ...` / `ERROR: nombre de JAR no valido. ...`
+
+La variable `SERVER_VERSION` o `SERVER_JARFILE` contiene caracteres que no se
+aceptan al instalar. Las versiones admiten letras, números, `.`, `_`, `+` y `-`
+(por ejemplo `26.4`, `26.4.1-rc-3`, `latest`, `modpack`). El nombre del JAR debe
+empezar por letra, número o `_`, terminar en `.jar` y usar solo letras, números,
+`.`, `_` y `-` (por ejemplo `server.jar`).
+
+**Respuesta:** corregir el valor en la pestaña Startup o desde el módulo de
+versiones y reintentar. No afecta a instalaciones existentes que ya usen valores
+válidos.
 
 ### `ERROR: no se pudo preparar Java para instalar X. Contacta con soporte.`
 
@@ -253,9 +268,15 @@ alternativa manual, cambia la versión de Java en la pestaña Startup. Guía rá
 | 1.20.5 – 1.21.x | 21 |
 | 26.x en adelante | **25** |
 
+Los proxies también tienen requisitos propios: Velocity 4.x necesita **Java 25**,
+Velocity 3.5.x Java 21 y Velocity 3.4.x Java 17. BungeeCord y Waterfall actuales
+necesitan Java 17 o superior.
+
 El egg ofrece exactamente esas versiones (8, 11, 16, 17, 21, 25) más OpenJ9 de 8
 y 17 para planes con poca RAM. No hay 18, 19, 20, 22, 23 ni 24 porque ninguna
-versión de Minecraft las necesita: 17, 21 y 25 cubren todo su rango.
+versión de Minecraft las necesita: 17, 21 y 25 cubren todo su rango. La imagen
+Java 16 es un tag antiguo mantenido solo para 1.17: si el cliente puede usar
+Java 17 en su lugar, es la opción recomendada.
 
 Forge anterior a 1.17 **necesita Java 8**; con versiones más nuevas falla de
 formas poco claras.
@@ -302,7 +323,7 @@ para su propio funcionamiento interno.
 
 ## Actualización automática
 
-### `[!] El software instalado ahora es 'X', pero el egg registro 'Y'.`
+### `[!] El software instalado ahora es 'X' (antes 'Y'); no se actualizara nada.`
 
 El cliente cambió de software con el gestor de versiones (por ejemplo, de Paper
 a Forge) y la opción del panel sigue diciendo lo anterior.
@@ -311,8 +332,10 @@ a Forge) y la opción del panel sigue diciendo lo anterior.
 descargaría Paper encima de un servidor Forge. No se actualiza nada y el
 servidor arranca con normalidad.
 
-**Respuesta:** si quiere seguir recibiendo actualizaciones, que elija el software
-a mano en **Qué actualizar** en vez de dejarlo en `Automático`.
+**Respuesta:** si quiere seguir recibiendo actualizaciones, un administrador
+debe fijar `UPDATE_PROJECT` al software correcto (es una variable oculta, no
+editable por el cliente) o indicarle que reinstale desde la pestaña
+**Versiones** del módulo.
 
 ### `[!] No se pudo determinar la ultima version de X, se omite`
 
@@ -326,15 +349,15 @@ simplemente dejan de recibir actualizaciones.
 
 **Respuesta:** ninguna. Si persiste días, avisar al equipo técnico.
 
-### `[!] No se pudo consultar Gale en GitHub (limite de consultas por IP), se omite`
+### `[!] No se pudo consultar Gale/BungeeCord en GitHub (limite de consultas por IP), se omite`
 
-Gale se distribuye por releases de GitHub, que permite 60 consultas por hora y
-por IP, compartidas por todo el nodo. **El servidor arranca igual** con el jar
-que ya tenía.
+Gale y BungeeCord se distribuyen por releases de GitHub, que permite 60
+consultas por hora y por IP, compartidas por todo el nodo. **El servidor arranca
+igual** con el jar que ya tenía.
 
 **Respuesta:** ninguna si es esporádico. Si pasa constantemente, es que hay
-muchos servidores de Gale o Arclight con actualización automática en el mismo
-nodo; desactivarla en algunos lo resuelve.
+muchos servidores de Gale, Arclight, NanoLimbo o BungeeCord con actualización
+automática en el mismo nodo; desactivarla en algunos lo resuelve.
 
 ---
 
@@ -364,29 +387,36 @@ Forks de Paper: admiten los mismos plugins y las mismas configuraciones. Si un
 cliente reporta un problema raro con plugins, probar con Paper a secas descarta
 que sea cosa del fork.
 
+En Leaf 26.x el primer arranque necesita `config/leaf-loader.yml`; el egg lo crea
+vacío automáticamente para que el servidor no se detenga en el primer intento.
+
+### Waterfall
+
+**Waterfall está descontinuado por PaperMC** y ya no recibe versiones nuevas de
+Minecraft. El egg lo sigue instalando y arrancando, pero muestra este aviso en
+cada arranque:
+
+```
+[!] Waterfall esta descontinuado por PaperMC y ya no recibe versiones nuevas de Minecraft.
+[!] Se sigue soportando, pero se recomienda migrar a Velocity.
+```
+
+**Respuesta:** si el cliente quiere estar al día, recomendar Velocity (misma
+función de proxy, con soporte activo). No es un error del servidor.
+
 ---
 
 ## Configuración
 
-### `[!] Valor no reconocido para 'difficulty': 'X'.`
-
-Alguien escribió un valor que no está en la lista. **El archivo no se toca**, se
-conserva lo que hubiera.
-
-**Respuesta:** usar los valores del desplegable. Dificultad acepta `Pacífico`,
-`Fácil`, `Normal`, `Difícil` o `No modificar`.
-
-### `[!] 'max-players' esperaba un numero y recibio 'X'.`
-
-Se escribió texto en un campo numérico. **El valor anterior se conserva**, no se
-rompe nada.
-
-**Respuesta:** escribir solo el número, sin palabras.
+> Los ajustes de `server.properties` (dificultad, modo de juego, jugadores
+> máximos, etc.) se editan desde **Hex Minecraft Tools**, no desde variables del
+> egg.
 
 ### `[i] Configuracion optimizada: los archivos aun no existen, se aplicara en el proximo arranque`
 
-Normal en un servidor recién creado: `bukkit.yml` y `spigot.yml` no existen hasta
-que el servidor arranca una vez.
+Normal en un servidor recién creado: `bukkit.yml`, `spigot.yml` y
+`config/paper-world-defaults.yml` no existen hasta que el servidor arranca una
+vez.
 
 **Respuesta:** ninguna. Se aplica solo en el segundo arranque.
 
@@ -396,7 +426,8 @@ Se aplicó el preset. **Solo ocurre una vez**; a partir de ahí esos archivos so
 del cliente y el egg no los vuelve a tocar.
 
 Si el cliente se queja de que sus granjas de mobs rinden menos, es por los
-límites de spawn. Puede editar `bukkit.yml` a mano y no se le sobrescribirá.
+límites de spawn. Puede editar `bukkit.yml` (u, hoy, las claves equivalentes en
+`config/paper-world-defaults.yml`) a mano y no se le sobrescribirá.
 
 ---
 

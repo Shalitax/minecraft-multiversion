@@ -9,6 +9,7 @@ Minecraft Multiversion/
 ├── egg-minecraft-multiversion.json   ← importar en el panel
 ├── set-registry.sh                   ← apuntar el egg a tu registry
 ├── TROUBLESHOOTING.md                ← guía para el equipo de soporte
+├── TESTING.md                        ← comprobaciones y pruebas locales
 ├── install.sh                        ← fuente del script de instalación (ya embebido en el JSON)
 ├── README.md
 ├── .github/workflows/
@@ -25,7 +26,7 @@ Minecraft Multiversion/
 
 Este egg **no funciona con las imágenes yolks estándar**. La lógica va horneada en el entrypoint, así que hay que construir y publicar las imágenes propias antes de importar el egg.
 
-Se derivan de yolks y agregan `jq`, `yq`, `unzip`, `zip` y el entrypoint nuevo.
+Se derivan de yolks y agregan `jq`, `yq`, `unzip` y el entrypoint nuevo.
 
 El script de instalación usa el contenedor `eclipse-temurin:21-alpine`, separado de
 la imagen de arranque del servidor, porque Hex Minecraft Modpacks necesita Java
@@ -102,8 +103,8 @@ Se evalúa en este orden, y lo primero que coincide gana:
 
 | Se detecta si existe | Tipo | Cómo arranca |
 |---|---|---|
-| `velocity.toml` | `velocity` | `-jar`, sin `nogui`, flags propias de Velocity |
-| `config.yml` con `listeners:` | `bungeecord` | `-jar`, sin `nogui` (cubre también Waterfall) |
+| `velocity.toml` | `velocity` | `-jar`, sin `nogui`, flags propias de Velocity (4.x necesita Java 25) |
+| `config.yml` con `listeners:` | `bungeecord` | `-jar`, sin `nogui` (cubre también Waterfall, que está descontinuado) |
 | `mohist.yml` o `mohist_config/` | `mohist` | `-jar` |
 | `arclight.conf` o `arclight/` | `arclight` | `-jar` |
 | `libraries/net/neoforged/neoforge/*/unix_args.txt` | `neoforge` | `@archivo-de-args` |
@@ -128,8 +129,8 @@ Si hace falta, `SERVER_TYPE_OVERRIDE` fuerza un tipo y salta la detección.
 |---|---|---|
 | `SERVER_SOFTWARE` | `none` | **Oculta al cliente.** 25 valores más `none`: los diecinueve con instalador propio (`paper`, `purpur`, `pufferfish`, `leaf`, `gale`, `folia`, `spigot`, `vanilla`, `sponge`, `forge`, `neoforge`, `fabric`, `quilt`, `mohist`, `arclight`, `velocity`, `waterfall`, `bungeecord`, `nanolimbo`) y seis que solo instala mcjars (`canvas`, `divinemc`, `leaves`, `aspaper`, `legacyfabric`, `pluto`). No se usa al arrancar —el entrypoint detecta lo que hay en disco— pero decide a qué vuelve la próxima reinstalación, así que dejarla en manos del cliente era darle un control que no hace nada hasta que hace algo destructivo. La mantiene al día el módulo de versiones. |
 | `HEXMINECRAFTVERSION_BUILD` | *(vacía)* | Interna. Build de mcjars que instaló el módulo de versiones; con ella, Reinstalar reproduce exactamente lo que el cliente tenía. Ver más abajo. |
-| `SERVER_VERSION` | `latest` | Solo se aplica al instalar/reinstalar. Hex Minecraft Modpacks guarda la versión exacta cuando el proveedor la publica sin ambigüedad; en caso contrario usa `modpack`. |
-| `SERVER_JARFILE` | `server.jar` | Se ignora en Forge/NeoForge 1.17+ |
+| `SERVER_VERSION` | `latest` | Solo se aplica al instalar/reinstalar. Solo admite letras, números, `.`, `_`, `+` y `-` (máx. 20). Hex Minecraft Modpacks guarda la versión exacta cuando el proveedor la publica sin ambigüedad; en caso contrario usa `modpack`. |
+| `SERVER_JARFILE` | `server.jar` | Se ignora en Forge/NeoForge 1.17+. Debe empezar por letra, número o `_`, terminar en `.jar` y usar solo letras, números, `.`, `_` y `-`. |
 
 ### Arranque
 
@@ -139,7 +140,7 @@ Si hace falta, `SERVER_TYPE_OVERRIDE` fuerza un tipo y salta la detección.
 | `STARTUP_MODE` | `auto` | `auto` arma el comando; `manual` respeta el Startup Command del panel e inyecta flags |
 | `SERVER_MIN_MEMORY` | `128` | Valor de `-Xms` |
 | `EXTRA_JAVA_ARGS` | *(vacío)* | Flags JVM extra, separadas por espacio |
-| `TZ` | `UTC` | Zona horaria del contenedor y de la JVM |
+| `TZ` | `America/Santiago` | Zona horaria del contenedor y de la JVM |
 
 ### JVM
 
@@ -167,7 +168,7 @@ En los proxies, el egg sigue ajustando únicamente la dirección y el puerto asi
 | Variable | Default | Notas |
 |---|---|---|
 | `AUTO_UPDATE` | `0` | Revisa si hay build nueva en cada arranque |
-| `UPDATE_PROJECT` | `Automático` | `paper`, `purpur`, `pufferfish`, `leaves`, `folia`, `velocity`, `waterfall`, `vanilla` |
+| `UPDATE_PROJECT` | `Automático` | `paper`, `purpur`, `pufferfish`, `leaf`, `gale`, `folia`, `velocity`, `bungeecord`, `waterfall` (descontinuado), `vanilla` |
 | `UPDATE_MC_VERSION` | `latest` | Fija una versión para recibir solo builds nuevas de esa versión |
 | `UPDATE_CHANNEL` | `STABLE` | `STABLE`, `RECOMMENDED`, `BETA`, `ALPHA` |
 
@@ -268,7 +269,7 @@ La validación cubre dos niveles:
 - **Cambio de plataforma** (Paper → Forge, Fabric, un proxy…): lo delata el tipo detectado.
 - **Cambio de fork** (Paper → Purpur): ambos son jars simples y detectan como `vanilla`, así que se compara además el nombre que el propio servidor escribe en `version_history.json`. Ese archivo no existe hasta el primer arranque; hasta entonces se confía en la marca.
 
-Si un cliente cambia de software y quiere seguir teniendo actualizaciones automáticas, basta con elegir el software a mano en **Qué actualizar** en vez de dejarlo en `Automático`.
+Si un cliente cambia de software y quiere seguir teniendo actualizaciones automáticas, un administrador debe fijar `UPDATE_PROJECT` al software correcto (es una variable oculta, no editable por el cliente), o indicar que reinstale desde la pestaña **Versiones** del módulo.
 
 Queda un caso que no se puede detectar: si tu gestor de versiones instala un software nuevo **sin borrar** los archivos del anterior (por ejemplo, deja el árbol `libraries/` de Forge al volver a Paper), la detección seguirá viendo Forge. Eso depende de que el gestor limpie al cambiar.
 
@@ -283,7 +284,7 @@ Queda un caso que no se puede detectar: si tu gestor de versiones instala un sof
 
 | Variable | Default | Notas |
 |---|---|---|
-| `OPTIMIZE_CONFIGS` | `1` | Aplica el preset optimizado a `bukkit.yml`, `spigot.yml` y las configs de Paper |
+| `OPTIMIZE_CONFIGS` | `1` | Aplica el preset optimizado a `bukkit.yml`, `spigot.yml` y las configs de Paper (en Paper 26.4+, las claves heredadas viven en `config/paper-world-defaults.yml`). Activado por defecto en servidores nuevos; el cliente puede desactivarlo |
 | `SHOW_DIAGNOSTICS` | `1` | Resumen y avisos en consola al arrancar |
 | `INSTALL_GEYSER` | `0` | Descarga Geyser y Floodgate (jugadores Bedrock) |
 | `GEYSER_AUTO_UPDATE` | `0` | Vuelve a descargarlos en cada arranque |
@@ -296,7 +297,7 @@ Queda un caso que no se puede detectar: si tu gestor de versiones instala un sof
 Cada arranque imprime la versión del egg y la fecha de build de la imagen:
 
 ```
-[i] Multiversion v1.0.0 | imagen 2026-08-03 01:34 UTC (20260803-a1b2c3d)
+[i] Multiversion v1.7.0 | imagen 2026-08-03 01:34 UTC (20260803-a1b2c3d)
 ```
 
 Hace falta porque **Wings cachea las imágenes**: un servidor puede estar corriendo código de hace semanas aunque hayas publicado una versión nueva. Sin este dato, un ticket es indiagnosticable.
@@ -343,9 +344,9 @@ Ten en cuenta que aceptarlo automáticamente traslada esa aceptación a quien op
 
 ## Configuración optimizada
 
-Con `OPTIMIZE_CONFIGS=1` se aplica un preset a `bukkit.yml`, `spigot.yml`, `config/paper-world-defaults.yml`, `config/paper-global.yml` y `paper.yml` (Paper anterior a 1.19).
+Con `OPTIMIZE_CONFIGS=1` (el valor por defecto en servidores nuevos) se aplica un preset a `bukkit.yml`, `spigot.yml`, `config/paper-world-defaults.yml`, `config/paper-global.yml` y `paper.yml` (Paper anterior a 1.19). Desde Paper 26.4 `bukkit.yml` y `spigot.yml` se fusionaron en las configs de Paper, así que el preset escribe las claves equivalentes en `config/paper-world-defaults.yml` cuando existen (solo modifica claves que ya están en el archivo). Los servidores existentes conservan el valor que tuvieran.
 
-**Se aplica una sola vez.** Después queda la marca `.multiversion-optimized` y esos archivos pasan a ser del cliente: reaplicarlo en cada arranque le borraría su propio ajuste sin avisar. Si cambias el preset, sube `OPTIMIZE_PRESET_VERSION` en el entrypoint y se vuelve a aplicar en todos los servidores.
+**Se aplica una sola vez.** Después queda la marca `.multiversion-optimized` y esos archivos pasan a ser del cliente: reaplicarlo en cada arranque le borraría su propio ajuste sin avisar. Si cambias el preset, sube `OPTIMIZE_PRESET_VERSION` en el entrypoint; la versión 2 re-evalúa los servidores Paper 26.4 que la versión anterior había marcado por error como «sin configs de Bukkit», pero no sobrescribe los archivos de servidores donde el preset 1 ya se había aplicado de verdad.
 
 Qué toca: límites de spawn de mobs, rangos de actividad de entidades, radio de fusión de items, chunks guardados por tick, explosiones optimizadas y `ALTERNATE_CURRENT` como implementación de redstone.
 
