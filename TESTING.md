@@ -160,6 +160,12 @@ Antes de publicar cambios, verificar que se mantienen estos contratos:
   `.multiversion-update`, `.multiversion-optimized`,
   `.hexminecraftversion-installed.json`,
   `.hexminecraftmodpacks-installed.json`.
+- `.hexminecraftversion-installed.json` incluye `java` cuando el instalador
+  conoce el requisito del runtime (por ejemplo Velocity 4.4.1 → 25, Paper 26.4
+  → 25, Spigot 1.20.4 → 17, BungeeCord → 17). Hex Minecraft Versions lo lee antes
+  de deducir la imagen del número de versión.
+- El aviso de Waterfall no cambia `.multiversion-software` (sigue siendo
+  `waterfall`), `SERVER_SOFTWARE`, la detección ni el arranque.
 - `file_denylist` sin los tres marcadores que escribe el módulo de versiones y
   con `.multiversion-consumed-nonce` protegido.
 - `docker_images`: las 8 etiquetas (`Java 25`, `Java 21`, `Java 17`,

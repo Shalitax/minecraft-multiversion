@@ -195,7 +195,7 @@ Al terminar se escriben tres estados, los escriba el egg o el módulo:
 
 - `.multiversion-software`: plataforma instalada.
 - `.multiversion-version`: versión de Minecraft o del proyecto resuelta por el instalador.
-- `.hexminecraftversion-installed.json`: resultado confirmado, con fecha, build y protocolo, que los módulos usan antes que variables o logs antiguos.
+- `.hexminecraftversion-installed.json`: resultado confirmado, con fecha, build, protocolo y, cuando se conoce, la Java que necesita el runtime (`java`), que los módulos usan antes que variables o logs antiguos. Así Hex Minecraft Versions no deduce mal la imagen de un proxy como Velocity 4.x.
 
 #### Por qué estos tres salieron del `file_denylist`
 

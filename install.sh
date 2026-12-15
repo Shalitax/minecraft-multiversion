@@ -955,6 +955,38 @@ installer_java_for() {
     esac
 }
 
+# Java runtime que necesita el servidor instalado (no el instalador). Se guarda
+# en .hexminecraftversion-installed.json para que Hex Minecraft Versions sepa
+# qué imagen pedir sin deducirlo de números que no son de Minecraft (Velocity
+# 4.x pide Java 25 aunque su versión sea "4.4.1"). Devuelve vacío si no se sabe.
+runtime_java_for() {
+    case "$1" in
+        velocity)
+            case "$2" in
+                4.*)   echo 25 ;;
+                3.5*)  echo 21 ;;
+                3.*|2.*) echo 17 ;;
+                1.*)   echo 8 ;;
+                *)     echo "" ;;
+            esac ;;
+        # El proxy actual de SpigotMC se compila para Java 17.
+        bungeecord) echo 17 ;;
+        nanolimbo) echo "" ;;
+        *)
+            case "$2" in
+                1.8*|1.9*|1.10*|1.11*|1.12*) echo 8 ;;
+                1.13*|1.14*|1.15*|1.16*)     echo 8 ;;
+                1.17*)                       echo 16 ;;
+                1.18*|1.19*)                 echo 17 ;;
+                1.20|1.20.[0-4]*)            echo 17 ;;
+                1.20*|1.21*)                 echo 21 ;;
+                26.*|2[7-9].*|[3-9][0-9].*)  echo 25 ;;
+                2[0-5].*)                    echo 21 ;;
+                *)                           echo "" ;;
+            esac ;;
+    esac
+}
+
 # Forge, NeoForge, Quilt and Spigot all ship an installer that has to be
 # executed. The install image currently brings Java 21; ensure_java reuses it
 # only when compatible and installs the exceptional generation when necessary.
@@ -1950,13 +1982,21 @@ if [ -n "${MCJARS_BUILD_NUM}" ]; then
     [ -n "${MCJARS_BUILD_SAFE}" ] || MCJARS_BUILD_SAFE="${MCJARS_BUILD_NUM}"
 fi
 
+# mcjars trae la Java declarada de la build; para los instaladores propios se
+# deduce del software y la version resuelta. Hex Minecraft Versions lee este
+# campo antes que su resolutor por numero de version.
+INSTALLED_JAVA="${MCJARS_BUILD_JAVA}"
+if [ -z "${INSTALLED_JAVA}" ]; then
+    INSTALLED_JAVA=$(runtime_java_for "${SOFTWARE}" "${VERSION}" | tr -cd '0-9')
+fi
+
 jq -n \
     --arg software "${SOFTWARE}" \
     --arg release "${VERSION}" \
     --arg installed_at "${INSTALLED_AT}" \
     --arg build "${MCJARS_BUILD_SAFE}" \
     --arg build_id "${MCJARS_BUILD_NUM}" \
-    --arg java "${MCJARS_BUILD_JAVA}" '
+    --arg java "${INSTALLED_JAVA}" '
     {protocol: 1, software: $software, release: $release, installed_at: $installed_at}
     + (if $build_id != "" then {build: $build, build_id: ($build_id | tonumber)} else {} end)
     + (if $java != "" then {java: ($java | tonumber)} else {} end)
